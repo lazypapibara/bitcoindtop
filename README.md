@@ -4,6 +4,20 @@ A terminal dashboard for a Bitcoin Core node, in the spirit of btop: dedicated s
 
 > **Status: pre-release.** The first release, 0.7.0, is in preparation; until it is out, build from source.
 
+![The overview: host, node, mempool, networks, traffic and recent events](assets/overview.svg)
+
+## Screens
+
+| Peers, with the selected peer's detail | The mempool: fee bands, projected blocks and the next block's template |
+| --- | --- |
+| ![Peers screen](assets/peers.svg) | ![Mempool screen](assets/mempool.svg) |
+
+The layout adapts to the window; this is the overview in 80×24:
+
+![The overview in an 80×24 window](assets/overview-80x24.svg)
+
+The screenshots show `bitcoindtop --demo`, a simulated node, in the bundled `catppuccin-mocha` theme.
+
 ## About this project
 
 bitcoindtop began as a Rust rewrite of [btcmonitor](https://github.com/afalk42/btcmonitor) by Alexander Falk: its logic and tests were the starting point, and bitcoindtop has since grown well beyond it. bitcoindtop was researched, specified, implemented and tested by Claude (Anthropic), using Claude Code. `bitcoindtop --credits`, or [CREDITS](CREDITS), names everyone and everything it is built on.
