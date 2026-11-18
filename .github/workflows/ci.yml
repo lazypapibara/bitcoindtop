@@ -58,7 +58,7 @@ jobs:
               case "$file" in
                 # Files no build or test reads. README.md is not among them: a test checks its
                 # rpcwhitelist lines against the code.
-                LICENSE|CONTRIBUTING.md) ;;
+                LICENSE|CONTRIBUTING.md|assets/*) ;;
                 *) code=true ;;
               esac
             done
