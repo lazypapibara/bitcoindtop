@@ -1,0 +1,16 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+╭─┐Peers┌─────────────────┐x extended┌─╮
+│ 16 peers · out 10 · in 6 · v2 8      │
+╰──────────────────────────────────────╯
+╭─┐Connected┌──────────┐s sort: age ↓┌─╮
+│     ID Net   Address       Ping  Age │
+│ ▶   16 onion (onion)        350  19h │
+│     15 ipv4  203.0.113.15   300  18h │
+│     14 ipv6  2001:db8::14   250  17h │
+│     13 onion (onion)        200  16h │
+│     12 onion (onion)        150  15h │
+╰──────────────────────────────────────╯
+  1  2Peers  3  4  5  6          ▲2 · ?

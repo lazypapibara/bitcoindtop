@@ -1,0 +1,32 @@
+2026-01-01T00:00:00Z init message: Loading banlist…
+2026-01-01T00:01:00Z Setting NODE_NETWORK in non-prune mode
+2026-01-01T00:02:00Z [net] got inv: wtx 445c5290e31559d394d546b571e60b0782c02a0eecbd4485db8a18a6f1eb0048 have peer=14
+2026-01-01T00:03:00Z [net] received: inv (757 bytes) peer=88
+2026-01-01T00:04:00Z Using random cookie authentication.
+2026-01-01T00:05:00Z Saw new header hash=00000000000000000000a071d5c5878177a86f060b87b3597b8ad8e46243bacc height=974488 peer=11
+2026-01-01T00:06:00Z New block-relay-only peer connected: transport: v2, version: 70016, peer=809
+2026-01-01T00:07:00Z New outbound-full-relay peer connected: transport: v2, version: 70016, peer=1628
+2026-01-01T00:08:00Z Saw new cmpctblock header hash=000000000000000000001ac3b5965ecbb090eac33c18820ec9febc9db0f04012 height=974725 peer=2287
+2026-01-01T00:09:00Z http.02 thread exit
+2026-01-01T00:10:00Z Shutdown in progress...
+2026-01-01T00:11:00Z Destroying I2P SAM session 0000000000
+2026-01-01T00:12:00Z Shutdown done
+2026-01-01T00:13:00Z Cache configuration:
+2026-01-01T00:14:00Z [error] Couldn't listen: Cannot connect to 127.0.0.1:7656
+2026-01-01T00:15:00Z Persistent I2P SAM session 0000000000 created, my address=bxactfzrvysk5jy75y4dg6eh3si2sxlubxactfzrvysk5jy75y4d.b32.i2p:0
+2026-01-01T00:16:00Z Verification progress: 16%
+2026-01-01T00:17:00Z torcontrol thread start
+2026-01-01T00:18:00Z Got tor service ID bxactfzrvysk5jy75y4dg6eh3si2sxlubxactfzrvysk5jy75y4dg6eh, advertising service bxactfzrvysk5jy75y4dg6eh3si2sxlubxactfzrvysk5jy75y4dg6eh.onion:8333
+2026-01-01T00:19:00Z DumpAnchors: Flush 2 outbound block-relay-only peer addresses to anchors.dat started
+2026-01-01T00:20:00Z DumpAnchors: Flush 2 outbound block-relay-only peer addresses to anchors.dat completed (0.00s)
+2026-01-01T00:21:00Z Initializing chainstate Chainstate [ibd] @ height -1 (null)
+2026-01-01T00:22:00Z Opening LevelDB in /home/satoshi/.bitcoin/chainstate
+2026-01-01T00:23:00Z Using obfuscation key for /home/satoshi/.bitcoin/chainstate: 0000000000000000
+2026-01-01T00:24:00Z Block index and chainstate loaded
+2026-01-01T00:25:00Z [warning] Ignoring unknown configuration value nosuchoption
+2026-01-01T00:26:00Z Loaded 2 addresses from "anchors.dat"
+2026-01-01T00:27:00Z init message: Starting network threads…
+2026-01-01T00:28:00Z init message: Done loading
+2026-01-01T00:29:00Z Progress loading mempool transactions from file: 10% (tried 6539, 58844 remaining)
+2026-01-01T00:30:00Z Potential stale tip detected, will try using extra outbound peer (last tip update: 2041 seconds ago)
+2026-01-01T00:31:00Z UpdateTip: new best=00000000000000000001d2aecddec3e01986fcfb5a61eda920175a579ea7de91 height=975526 version=0x2002e000 log2_work=96.425020 tx=1478184126 date='2026-01-01T00:29:30Z' progress=1.000000 cache=68.2MiB(511257txo)

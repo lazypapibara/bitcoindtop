@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "render(&app, 80, 24)"
+---
+╭─┐Events┌───────────────────────────┐log: /home/satos…/debug.log · read-only┌─╮
+│ f severity ≥ warning · s sources log only · / search · r raw log             │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─┐Latest first┌─────────────────────────────────────────────────────┐2 of 12┌─╮
+│   10:25:00 ✖ log Couldn't listen: Cannot connect to 127.0.0.1:7656           │
+│ ▶ 10:11:40 ▲ log Potential stale tip: no new block for 34 minutes            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

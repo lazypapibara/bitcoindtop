@@ -1,0 +1,16 @@
+---
+source: tests/screens.rs
+expression: "render(&app, 40, 12)"
+---
+╭─┐bitcoindtop log┌┐L or Esc to close┌─╮
+│ No warnings or errors since          │
+│ bitcoindtop started.                 │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+╰──────────────────────────────────────╯
+  1Ovw  2  3  4  5  6            ▲2 · ?

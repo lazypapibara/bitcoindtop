@@ -1,0 +1,38 @@
+{
+ "method": "getmempoolfeeratediagram",
+ "params": [],
+ "result": [
+  {
+   "fee": 0.0,
+   "weight": 0
+  },
+  {
+   "fee": 0.000144,
+   "weight": 573
+  },
+  {
+   "fee": 0.00023111,
+   "weight": 1022
+  },
+  {
+   "fee": 0.00040961,
+   "weight": 2441
+  },
+  {
+   "fee": 0.00051661,
+   "weight": 3292
+  },
+  {
+   "fee": 0.00062361,
+   "weight": 4143
+  },
+  {
+   "fee": 0.00073211,
+   "weight": 5006
+  },
+  {
+   "fee": 0.00083961,
+   "weight": 5862
+  }
+ ]
+}

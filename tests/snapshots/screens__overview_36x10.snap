@@ -1,0 +1,12 @@
+---
+source: tests/screens.rs
+expression: "render(&app(Screen::Overview, false), width, height)"
+---
+                                    
+                                    
+         Terminal too small         
+                                    
+           current 36 × 10          
+         needed  40 columns         
+                                    
+     Resize, or press q to quit

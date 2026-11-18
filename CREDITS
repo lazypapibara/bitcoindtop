@@ -1,0 +1,61 @@
+bitcoindtop: credits
+
+Maintainer
+  lazypapibara
+
+  bitcoindtop was researched, specified, implemented and tested by Claude
+  (Anthropic), using Claude Code.
+
+The original
+  btcmonitor, by Alexander Falk (MIT). bitcoindtop is based on it: its logic
+  and tests were the starting point, and bitcoindtop has grown well beyond it.
+    https://github.com/afalk42/btcmonitor
+
+What bitcoindtop relies on
+  Bitcoin Core and its developers: the node bitcoindtop reads, and the RPC
+  interface it reads it through.
+    https://bitcoincore.org
+  btop, by aristocratos and contributors: the model for the look, with its
+  graphs in braille, block and tty symbols, its gradients and its layouts that
+  follow the window. bitcoindtop uses none of btop's code.
+    https://github.com/aristocratos/btop
+  The Mempool Open Source Project: the BTC price, from mempool.space's onion
+  service or from your own instance.
+    https://mempool.space
+  The Tor Project: the network that request travels through.
+    https://www.torproject.org
+
+Libraries
+  ratatui       Florian Dehau and the Ratatui developers     MIT
+  crossterm     T. Post and the crossterm contributors       MIT
+  rustix        Dan Gohman, Jakub Konka and contributors     MIT or Apache-2.0
+  serde         Erick Tryzelaar and David Tolnay             MIT or Apache-2.0
+  serde_json    Erick Tryzelaar and David Tolnay             MIT or Apache-2.0
+  quick-xml     the quick-xml contributors                   MIT
+  lexopt        Jan Verbeek                                  MIT
+  signal-hook   Michal 'vorner' Vaner, Thomas Himmelstoss    MIT or Apache-2.0
+  zeroize       the RustCrypto developers                    MIT or Apache-2.0
+
+  These build on other crates in turn. The release binaries also contain the
+  Rust standard library (the Rust Project developers) and musl libc (Rich
+  Felker and contributors). Every one is named, with its licence, in
+  THIRD-PARTY-LICENSES.txt, shipped with each release.
+
+Themes
+  Catppuccin, copyright (c) 2021 Catppuccin (MIT): the four bundled flavours.
+    https://github.com/catppuccin/catppuccin
+  Solarized, copyright (c) 2011 Ethan Schoonover (MIT): light and dark.
+    https://github.com/altercation/solarized
+  iTerm2-Color-Schemes, by mbadolato and contributors: the .itermcolors files
+  bitcoindtop reads as themes.
+    https://github.com/mbadolato/iTerm2-Color-Schemes
+
+  Both bundled palettes are under the MIT licence, whose text is in LICENSE.
+  The tests also use the four Catppuccin files of iTerm2-Color-Schemes and
+  Solarized's own dark file, both MIT, in tests/fixtures/themes.
+
+Licence
+  bitcoindtop is under the MIT licence.
+  Copyright (c) 2025 Alexander Falk, for btcmonitor.
+  Copyright (c) 2026 lazypapibara.
+    https://github.com/lazypapibara/bitcoindtop

@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "render(&app(screen, false), 80, 24)"
+---
+╭─┐Bitcoin Core┌───────────────────────╮╭─┐Networks┌───────────────────────────╮
+│ Waiting for the node                 ││ Waiting for the node                 │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+╭─┐Memory┌─────────────────────────────╮╭─┐Disks┌──────────────────────────────╮
+│ Host readings need Linux             ││ Host readings need Linux             │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+╭─┐Indexes┌────────────────────────────╮╭─┐Chain tips┌─────────────────────────╮
+│ Waiting for the node                 ││ Waiting for the node                 │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+╭─┐Host┌───────────────────╮╭─┐Processes┌──────────────────────────────────────╮
+│ Host readings need Linux ││ Host readings need Linux                         │
+│                          ││                                                  │
+│                          ││                                                  │
+│                          ││                                                  │
+│                          ││                                                  │
+│                          ││                                                  │
+│                          ││                                                  │
+│                          ││                                                  │
+│                          ││                                                  │
+╰──────────────────────────╯╰──────────────────────────────────────────────────╯
+╭─┐Local addresses and address manager┌╮╭─┐Private broadcast┌──────────────────╮
+│ Waiting for the node                 ││ Waiting for the node                 │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

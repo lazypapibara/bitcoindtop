@@ -1,0 +1,150 @@
+name: Release
+
+# Builds the release binaries: static Linux binaries for x86_64 and aarch64 (musl), the only
+# supported platform, with SHA-256 checksums and build provenance attestations. Each archive carries
+# the credits and the licence notices of everything linked into its binary. A tag `v<version>`
+# creates a *draft* GitHub release for a maintainer to review and publish; running the workflow by
+# hand is a dry run that only builds the files.
+# Only the `publish` job has write permission and the attestation token, and it runs only for a tag
+# that points at a commit on `main`, in the `release` environment. Once that environment has its
+# required reviewer, the job also waits for a maintainer's approval. A dry run gets no write
+# permission at all.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Pinned like in CI, bumped by hand.
+  RUST_TOOLCHAIN: "1.99.1"
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Pure Rust, so the linker shipped with Rust links static Linux binaries for both architectures.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "${{ matrix.target }}"
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Read the version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match version $version in Cargo.toml"
+            exit 1
+          fi
+      - run: cargo test --locked --release
+        # Tests run where the binary can run: the x86_64 runner itself.
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+      - name: Build
+        env:
+          # Recorded in the log's first record.
+          BITCOINDTOP_GIT_COMMIT: ${{ github.sha }}
+        run: |
+          # The build machine's paths stay out of the binary.
+          export RUSTFLAGS="--remap-path-prefix=$PWD=. --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME/.rustup=/rustup"
+          cargo build --locked --release --target "${{ matrix.target }}"
+          tools/check-elf.sh "target/${{ matrix.target }}/release/bitcoindtop" "${{ matrix.target }}"
+      - name: Package
+        run: |
+          name="bitcoindtop-${{ steps.version.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/bitcoindtop" bitcoindtop.1 LICENSE CREDITS README.md "dist/$name/"
+          # The binary is static, so the notices of what it contains travel with it: the crates' and
+          # musl's from the locked tree, the standard library's from the toolchain that built it.
+          python3 -I tools/third-party-licenses.py --target "${{ matrix.target }}" --out "dist/$name/THIRD-PARTY-LICENSES.txt"
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "dist/$name/RUST-STD-COPYRIGHT.html"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  dry-run:
+    name: Checksums of a dry run
+    needs: build
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.tar.gz | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dry-run
+          path: dist/
+
+  publish:
+    name: Checksums, attestations, draft release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Once this environment has a required reviewer, the job waits for its approval
+    # before it gets its permissions.
+    environment: release
+    permissions:
+      contents: write # create the draft release
+      id-token: write # sign the attestations
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tag is on main
+        # fetch-depth 0 already brought origin/main; no fetch is needed, and none could authenticate.
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points at a commit that isn't on main"
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.tar.gz | tee SHA256SUMS
+      # GitHub offers attestations on private repositories only on some plans, so they run only when the
+      # repository is public.
+      - name: Build provenance attestations
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "bitcoindtop ${GITHUB_REF_NAME#v}" \
+            --notes "Verify downloads with SHA256SUMS."

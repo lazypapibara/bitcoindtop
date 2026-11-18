@@ -1,0 +1,21 @@
+{
+ "method": "getblockchaininfo",
+ "params": [],
+ "result": {
+  "bestblockhash": "000000000000000000013bc98361ffef15dd273a93a673f004bcc9870c56367d",
+  "bits": "1701e5ac",
+  "blocks": 974710,
+  "chain": "main",
+  "chainwork": "00000000000000000000000000000000000000015605f3e900efb69907a937f7",
+  "difficulty": 148364561003867.4,
+  "headers": 974710,
+  "initialblockdownload": false,
+  "mediantime": 1793910926,
+  "pruned": false,
+  "size_on_disk": 800000000000,
+  "target": "00000000000000000001e5ac0000000000000000000000000000000000000000",
+  "time": 1793912774,
+  "verificationprogress": 1,
+  "warnings": []
+ }
+}

@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+╭─┐System┌───────────────╮╭─┐Bitcoin Core┌─────────╮╭─┐Network┌────────────────╮
+│ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  ││ Height  900,018        ││ ↓ 117.2 KB/s ↑ 39.1 KB/s │
+│ Freq 1.8 GHz · 4 cores ││ Headers 900,018 ✓      ││ Total ↓ 10.9 GB ↑ 3.6 GB │
+│ RAM  ■■■■■■■ 3.0/8.0G  ││ Verify  100.00%        ││ Out   8 full · 2 block   │
+│ Swap ■■■■■■■ 0.0/2.0G  ││ Peers   10 out · 6 in  ││ v2    8/16               │
+│ Load 0.84  Temp 52°C   ││ Mempool 22,611 tx      ││ IPv4 10  onion 5  IPv6 1 │
+│ Disk 412 GB free       ││ Diff    135.0 T        ││ Top   Knots:20251010 ×4  │
+╰────────────────────────╯╰────────────────────────╯╰──────────────────────────╯
+╭─┐Mempool┌────────────────────────╮╭─┐Networks┌───────────────────────────────╮
+│ 22,611 tx · 12.7 MvB · 63/300 MB ││ Net    Reach   In  Out Full Block        │
+│ ■■■■■■■■■■■■■■■■■■■■■■■■■■ 21%   ││ IPv4   ✓       2    8    6     2         │
+│ Min fee 0.10 sat/vB · not full   ││ IPv6   ✗       1    0    0     0         │
+│ Fees 2 blk 17 · 3 blk 14 sat/vB  ││ onion  ✓       3    2    2     0         │
+│      6 blk 10 · 1 day 2.9 sat/vB ││ I2P    ✗       0    0    0     0         │
+│ Bands <2 █▂▂▂▁▁▁▁▁▁ 1000+        ││ CJDNS  ✗       0    0    0     0         │
+│                                  ││ Proxy  127.0.0.1:9050 · onion            │
+╰──────────────────────────────────╯╰──────────────────────────────────────────╯
+╭─┐Traffic┌────────────────────────────╮╭─┐Recent events┌───────────┐6 Events┌─╮
+│ ↓ download                           ││ 11:04 · Peer 192 disconnected: feel… │
+│ ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿ ││ 11:04 · Peer 192 connected: feeler,… │
+│ ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ ││ 11:02 · Peer 191 disconnected: feel… │
+│ ↑ upload                             ││ 11:02 · Peer 191 connected: feeler,… │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

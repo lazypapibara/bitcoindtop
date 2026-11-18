@@ -1,0 +1,333 @@
+.Dd November 18, 2026
+.Dt BITCOINDTOP 1
+.Os
+.Sh NAME
+.Nm bitcoindtop
+.Nd terminal dashboard for a Bitcoin Core node
+.Sh SYNOPSIS
+.Nm
+.Op Ar options
+.Sh DESCRIPTION
+.Nm
+shows the state of a Bitcoin Core node, version 31 or later, in the terminal:
+an overview and screens for peers, the mempool, recent blocks, the node and
+its host, and events.
+It adapts to the window's size and uses the terminal's own colours.
+It only reads from the node: any RPC method outside a fixed read-only list is
+refused before it is sent.
+.Pp
+The node is found as Bitcoin Core's own tools find it: the data directory, its
+.Pa bitcoin.conf
+for the chosen network, and the authentication cookie there.
+The cookie is sent only to a node on this machine; a node elsewhere needs
+.Fl -rpc-user
+and
+.Ev BITCOIN_RPC_PASSWORD .
+.Pp
+The only outside request is the BTC price, taken from mempool.space's onion
+service through a Tor SOCKS proxy, or from a mempool instance on the local
+network.
+.Pp
+When its output isn't a terminal,
+.Nm
+prints a summary of the node and exits.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -demo
+Show a simulated node: no node and no network needed.
+.It Fl -no-config
+Don't read the configuration file.
+.It Fl -network Ar name
+The node's network:
+.Cm mainnet
+(the default),
+.Cm testnet ,
+.Cm testnet4 ,
+.Cm signet
+or
+.Cm regtest .
+.It Fl -datadir Ar path
+The node's data directory, by default
+.Pa ~/.bitcoin .
+.It Fl -conf Ar path
+The node's
+.Pa bitcoin.conf ,
+by default the one in the data directory.
+.It Fl -rpc-host Ar host
+The node's RPC address, by default 127.0.0.1.
+.Cm localhost
+always means this machine's loopback address.
+.It Fl -rpc-port Ar port
+The node's RPC port, by default the one in
+.Pa bitcoin.conf
+or the network's.
+.It Fl -allow-remote-rpc
+Connect to an RPC host outside this machine and the local network, though the
+credentials travel unencrypted; an SSH tunnel is safer.
+.It Fl -rpc-user Ar user
+The RPC user, with the password in
+.Ev BITCOIN_RPC_PASSWORD .
+Without it, the cookie is used, for a node on this machine only.
+.It Fl -color Ar depth
+Colours:
+.Cm auto
+(the default),
+.Cm truecolor ,
+.Cm 256 ,
+.Cm 16
+or
+.Cm none .
+.It Fl -no-palette-query
+Don't ask the terminal for its colours.
+.It Fl -theme Ar theme
+The colours:
+.Cm terminal
+(the default, the terminal's own), a bundled theme, or an
+.Pa .itermcolors
+file, by name in the themes directory or by path.
+.It Fl -list-themes
+List the themes and exit.
+.It Fl -interval Ar ms
+How often the node is read, in milliseconds, from 500 to 10000; 2000 by
+default.
+.It Fl -graph-symbol Ar set
+Graph characters:
+.Cm braille
+(the default),
+.Cm block ,
+or
+.Cm tty
+for fonts with neither, such as the Linux console's.
+.It Fl -screen Ar name
+The screen shown first:
+.Cm overview
+(the default),
+.Cm peers ,
+.Cm mempool ,
+.Cm blocks ,
+.Cm node
+or
+.Cm events .
+.It Fl -hide-addresses
+Never show peer or local addresses, on the screens or in the log.
+.It Fl -debug
+Write a debug log to the default file; the same as
+.Fl -log-level Cm debug .
+.It Fl -log-level Ar level
+Write a log at
+.Ar level
+and above:
+.Cm error ,
+.Cm warning ,
+.Cm info ,
+.Cm debug
+or
+.Cm trace .
+.It Fl -log-file Ar path
+Write the log to
+.Ar path
+instead of the default file.
+.It Fl -tor-proxy Ar host : Ns Ar port
+The Tor SOCKS proxy, for the price from mempool.space's onion service.
+By default, the node's own Tor proxy, when it is on this machine or the node's
+host.
+.It Fl -price-url Ar url
+Take the price from your own mempool instance instead: an
+.Li http://
+URL on a loopback, private or
+.Pa .onion
+address.
+.It Fl -currency Ar code
+The price's currency:
+.Cm USD
+(the default),
+.Cm EUR ,
+.Cm GBP ,
+.Cm CAD ,
+.Cm CHF ,
+.Cm AUD
+or
+.Cm JPY .
+.It Fl -no-price
+Never fetch the price.
+.It Fl -credits
+Print who and what
+.Nm
+is built on, and exit.
+.It Fl h , Fl -help
+Print the help and exit.
+.It Fl V , Fl -version
+Print the version and exit.
+.El
+.Sh KEYS
+.Bl -tag -width "PgUp PgDn"
+.It Ic 1 Ns \(en Ns Ic 6 , Ic Tab
+Switch screen.
+.It Ic + , Ic \-
+Read the node more or less often.
+.It Ic Up , Ic Down , Ic PgUp , Ic PgDn
+Move the selection on the Peers and Events screens.
+.It Ic Home , Ic End
+The first or last row.
+.It Ic Enter
+Open the detail; on the Node screen, the panels that don't fit.
+.It Ic Esc
+Back; close the help or the log.
+.It Ic s
+Change the sort on the Peers screen; the sources on the Events screen.
+.It Ic x
+The extended peer view, with every field of each peer.
+.It Ic Left , Ic Right
+Scroll the extended view.
+.It Ic f
+The least severity listed on the Events screen.
+.It Ic /
+Search the Events screen.
+.It Ic r
+The node's log, raw, on the Events screen.
+.It Ic L
+The warnings and errors of
+.Nm
+itself.
+.It Ic \&?
+The help.
+.It Ic q , Ic Ctrl-C
+Quit.
+.El
+.Sh CONFIGURATION
+Every setting can also be given in the configuration file, one
+.Ar key No = Ar value
+per line: the option's name without the leading
+.Ql --
+and with
+.Ql _
+for
+.Ql - .
+Values are strings in double quotes, whole numbers, or
+.Cm true
+and
+.Cm false ;
+.Ql #
+starts a comment.
+A key that isn't known, or a value its option wouldn't take, is an error that
+names its line.
+.Pp
+The keys are
+.Ic network ,
+.Ic datadir ,
+.Ic conf ,
+.Ic rpc_host ,
+.Ic rpc_port ,
+.Ic rpc_user ,
+.Ic color ,
+.Ic palette_query ,
+.Ic theme ,
+.Ic interval ,
+.Ic graph_symbol ,
+.Ic screen ,
+.Ic hide_addresses ,
+.Ic debug ,
+.Ic log_level ,
+.Ic log_file ,
+.Ic tor_proxy ,
+.Ic price_url ,
+.Ic currency
+and
+.Ic no_price .
+.Ic palette_query No = Cm false
+is the same as
+.Fl -no-palette-query .
+The RPC password,
+.Fl -allow-remote-rpc
+and
+.Fl -demo
+can't be set in the file.
+Options on the command line, then environment variables, take precedence over
+the file.
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev BITCOIN_NETWORK , BITCOIN_DATADIR , BITCOIN_CONF , BITCOIN_RPC_HOST , BITCOIN_RPC_PORT , BITCOIN_RPC_USER
+The same as the options of the same names.
+.It Ev BITCOIN_RPC_PASSWORD
+The RPC password, used with
+.Fl -rpc-user .
+.It Ev BITCOINDTOP_DEBUG
+Set to 1, the same as
+.Fl -debug .
+.It Ev BITCOINDTOP_LOG_FILE
+The same as
+.Fl -log-file .
+.It Ev NO_COLOR
+Set to anything, no colour.
+.It Ev COLORTERM
+.Cm truecolor
+or
+.Cm 24bit
+means the terminal shows 24-bit colour.
+SSH doesn't forward it by default.
+.It Ev XDG_CONFIG_HOME , XDG_STATE_HOME
+Where the configuration, the themes and the log go; see
+.Sx FILES .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa $XDG_CONFIG_HOME/bitcoindtop/config.toml
+The configuration file, or
+.Pa ~/.config/bitcoindtop/config.toml
+when
+.Ev XDG_CONFIG_HOME
+isn't set.
+.It Pa $XDG_CONFIG_HOME/bitcoindtop/themes/
+Your own
+.Pa .itermcolors
+themes, chosen by name; or
+.Pa ~/.config/bitcoindtop/themes/ .
+.It Pa $XDG_STATE_HOME/bitcoindtop/bitcoindtop.log
+The default log file, or
+.Pa ~/.local/state/bitcoindtop/bitcoindtop.log .
+The log is off unless an option or variable turns it on, and never contains
+passwords or cookies.
+.It Pa ~/.bitcoin/
+The node's default data directory, with its
+.Pa bitcoin.conf ,
+cookie and
+.Pa debug.log .
+The node's log is read only when the node runs on this machine, and never
+written.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds
+.It 0
+Quit by the user, or a summary or list printed.
+.It 1
+The node couldn't be reached, or another error, reported on standard error.
+.It 2
+A wrong option, value or configuration file, or an RPC host outside this
+machine and the local network without
+.Fl -allow-remote-rpc .
+.It 101
+.Nm
+crashed; the terminal is restored and the reason reported.
+.El
+.Sh EXAMPLES
+Watch the node on this machine:
+.Dl $ bitcoindtop
+.Pp
+Try every screen without a node:
+.Dl $ bitcoindtop --demo
+.Pp
+A node elsewhere on the local network, with its own RPC user:
+.Dl $ BITCOIN_RPC_PASSWORD=... bitcoindtop --rpc-host 192.0.2.10 --rpc-user bitcoindtop
+.Pp
+The price through a Tor proxy, in euros:
+.Dl $ bitcoindtop --tor-proxy 127.0.0.1:9050 --currency EUR
+.Sh SEE ALSO
+.Xr bitcoin-cli 1 ,
+.Xr bitcoind 1
+.Pp
+.Lk https://github.com/lazypapibara/bitcoindtop
+.Sh AUTHORS
+.An lazypapibara .
+.Nm
+is based on btcmonitor by
+.An Alexander Falk .

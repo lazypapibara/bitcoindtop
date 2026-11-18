@@ -1,0 +1,16 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+╭─┐Difficulty epoch┌───────────────────╮
+│ 882 of 2,016 ■■■■■■■■■■■■■■■■■  44%  │
+│ Change +0.0% · retarget in 1,134     │
+│ Hashrate ~966.37 EH/s                │
+│ Halving in 149,982 blocks            │
+╰──────────────────────────────────────╯
+╭─┐Recent blocks┌───────┐sat/vB · BTC┌─╮
+│   Height    Age    Txs Miner         │
+│  900,018     5m  3,591 Foundry USA   │
+│  900,017    15m  3,594 OCEAN         │
+╰──────────────────────────────────────╯
+  1  2  3  4Blk  5  6            ▲2 · ?

@@ -1,0 +1,266 @@
+name: CI
+
+# Checks every pull request that touches code. For changes to documents
+# only, a first small job skips the checks, which then count as passed, so such a PR can still merge
+# once the check is required. `main` isn't checked again after a merge: the PR
+# already was, and the weekly workflow checks `main` with fresh advisories and the minimum Rust version.
+# Everything runs in one job, so Rust and the dependencies are set up once; the dependency
+# downloads and build outputs are cached between runs, keyed on Cargo.lock.
+# Supply-chain rules: actions are pinned to a commit SHA (the version is in the comment), the token is
+# read-only, checkout keeps no credentials, tools are installed from crates.io with --locked at pinned
+# versions, and every cargo command uses --locked so Cargo.lock is exactly what is built. The runner
+# image and the Rust toolchain are pinned too, and bumped by hand; the weekly
+# workflow builds with the latest stable, so a new release that breaks the build shows up there.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_DENY_VERSION: 0.20.2
+  CARGO_AUDIT_VERSION: 0.22.2
+  RUST_TOOLCHAIN: "1.99.1"
+  # Pure Rust, so the linker shipped with Rust links the static node binary: no cross toolchain.
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+
+jobs:
+  changes:
+    name: Code changed?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Compare with the base branch
+        id: diff
+        run: |
+          code=false
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            code=true
+          else
+            # Assigned first, so a failing git diff stops the step instead of reading as no change;
+            # --no-renames lists both ends of a move, so code moved into docs still counts.
+            files=$(git diff --name-only --no-renames "origin/$GITHUB_BASE_REF...HEAD")
+            for file in $files; do
+              case "$file" in
+                # Files no build or test reads. README.md is not among them: a test checks its
+                # rpcwhitelist lines against the code.
+                LICENSE|CONTRIBUTING.md) ;;
+                *) code=true ;;
+              esac
+            done
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
+  checks:
+    name: Checks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target aarch64-unknown-linux-musl
+          rustup default "$RUST_TOOLCHAIN"
+          echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+      # Downloaded crates and build outputs, reused while Cargo.lock and the compiler stay the same.
+      - name: Cache dependencies and build outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: build-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: build-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+      - name: Cache the cargo-deny and cargo-audit binaries
+        id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deny
+            ~/.cargo/bin/cargo-audit
+          key: tools-${{ runner.os }}-deny-${{ env.CARGO_DENY_VERSION }}-audit-${{ env.CARGO_AUDIT_VERSION }}
+      - name: Install cargo-deny and cargo-audit
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: cargo install --locked "cargo-deny@$CARGO_DENY_VERSION" "cargo-audit@$CARGO_AUDIT_VERSION"
+
+      - name: Format
+        run: cargo fmt --check
+      # rustix makes system calls directly: its use is kept to the files that need it, so a new use
+      # elsewhere is a deliberate change to this list.
+      - name: rustix only where allowed
+        run: |
+          allowed=" src/io.rs src/log/file.rs src/main.rs src/system.rs src/ui/term/tty.rs "
+          # -w also catches `use rustix as r;`, which a search for `rustix::` would miss.
+          for file in $(grep -rlw rustix src); do
+            case "$allowed" in
+              *" $file "*) ;;
+              *) echo "::error file=$file::rustix used outside the files allowed to"; exit 1 ;;
+            esac
+          done
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Docs (every item documented)
+        run: cargo doc --locked --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Fuzz targets build against the locked tree
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml --bins
+      - name: Manual page
+        run: |
+          sudo apt-get update && sudo apt-get install --yes --no-install-recommends mandoc
+          mandoc -T lint -W warning bitcoindtop.1
+      - name: Tests
+        run: cargo test --locked
+      # The release profile differs (LTO, overflow checks kept on), so it is tested too.
+      - name: Tests, release profile
+        run: cargo test --locked --release
+      - name: Static binary for the node (aarch64 Linux)
+        run: |
+          cargo build --locked --release --target aarch64-unknown-linux-musl
+          tools/check-elf.sh target/aarch64-unknown-linux-musl/release/bitcoindtop aarch64-unknown-linux-musl
+          ls -l target/aarch64-unknown-linux-musl/release/bitcoindtop
+      # The release archives carry the licence notices of every crate in the binary; a crate whose
+      # package ships none, or a toolchain without the standard library's, fails here, not at a release.
+      - name: Third-party licence notices can be collected
+        run: |
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            python3 -I tools/third-party-licenses.py --target "$target" --out "$RUNNER_TEMP/licences-$target.txt"
+          done
+          sysroot=$(rustc --print sysroot)
+          test -s "$sysroot/share/doc/rust/COPYRIGHT-library.html"
+          # tools/licenses/musl-COPYRIGHT is musl 1.2.5's: a toolchain that links another version
+          # needs that version's COPYRIGHT file in its place, and this check updated.
+          strings -a "$sysroot/lib/rustlib/aarch64-unknown-linux-musl/lib/self-contained/libc.a" | grep -qx '1\.2\.5'
+      # deny.toml names the crates allowed a build script and pins each script's hash; a crate in one
+        # list but not the other would be allowed unchecked.
+      - name: Build-script lists in step
+        run: |
+          allowed=$(sed -n '/^allow-build-scripts = \[/,/^\]/p' deny.toml | grep -o '"[a-z0-9_-]*"' | sort)
+          pinned=$(sed -n '/^bypass = \[/,/^\]/p' deny.toml | grep -o 'crate = "[a-z0-9_-]*"' | sed 's/crate = //' | sort)
+          if [ "$allowed" != "$pinned" ]; then
+            echo "::error file=deny.toml::allow-build-scripts and bypass name different crates"
+            exit 1
+          fi
+      - name: Advisories, licenses, sources
+        run: |
+          # Warnings are errors: a build script whose hash no longer matches deny.toml is one.
+          cargo deny --locked check -D warnings
+          cargo audit --deny warnings
+
+  # Integration tests against a real Bitcoin Core on regtest: the oldest release bitcoindtop
+  # supports, the newest of its series and the current release. Each is downloaded from
+  # bitcoincore.org at a pinned version, its hash pinned here and checked, and found in the
+  # release's SHA256SUMS too; no crate downloads it during the build. Bumped by hand, like the
+  # toolchain, checking SHA256SUMS.asc against the release's builder keys when a pin changes.
+  regtest:
+    name: Regtest (Core ${{ matrix.core.version }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        core:
+          - version: "31.0"
+            sha256: d3e4c58a35b1d0a97a457462c94f55501ad167c660c245cb1ffa565641c65074
+          - version: "31.2"
+            sha256: 2f38996afaa74dfa469a23bf4727887133dfc09784df1f21ddf1c74d0dc82300
+          - version: "32.1"
+            sha256: 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+      - name: Cache dependencies and build outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: regtest-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: regtest-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+      # Kept by its pinned hash, so a run downloads it only when the pin changes.
+      - name: Cache the Bitcoin Core archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bitcoin-core-archive
+          key: bitcoin-core-${{ matrix.core.sha256 }}
+      - name: Download Bitcoin Core and check its hash
+        env:
+          VERSION: ${{ matrix.core.version }}
+          SHA256: ${{ matrix.core.sha256 }}
+        run: |
+          archive="$RUNNER_TEMP/bitcoin-core-archive"
+          dir="$RUNNER_TEMP/bitcoin-core"
+          mkdir -p "$archive" "$dir"
+          file="bitcoin-$VERSION-x86_64-linux-gnu.tar.gz"
+          base="https://bitcoincore.org/bin/bitcoin-core-$VERSION"
+          cd "$archive"
+          if [ ! -f "$file" ] || [ ! -f SHA256SUMS ]; then
+            curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 -o "$file" "$base/$file"
+            curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 -o SHA256SUMS "$base/SHA256SUMS"
+          fi
+          # Checked whether downloaded or from the cache.
+          echo "$SHA256  $file" | sha256sum --check --strict -
+          grep -qxF "$SHA256  $file" SHA256SUMS
+          cd "$dir"
+          tar -xzf "$archive/$file"
+          "$dir/bitcoin-$VERSION/bin/bitcoind" -version | head -1
+          echo "BITCOIN_BIN=$dir/bitcoin-$VERSION/bin" >> "$GITHUB_ENV"
+      - name: Regtest tests
+        run: cargo test --locked --test regtest -- --nocapture
+        env:
+          # The test fails, rather than passing unrun, if the step above left no BITCOIN_BIN.
+          REQUIRE_REGTEST: "1"
+
+  # The one check for a ruleset to require: it passes only if the first job
+  # succeeded and the checks and regtest tests either passed or were rightly skipped. A required
+  # "Checks" alone would count as passed when it is skipped because the first job failed.
+  result:
+    name: CI result
+    needs: [changes, checks, regtest]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Changes found and checks passed or rightly skipped
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          CHECKS: ${{ needs.checks.result }}
+          REGTEST: ${{ needs.regtest.result }}
+        run: |
+          echo "changes: $CHANGES, code changed: $CODE, checks: $CHECKS, regtest: $REGTEST"
+          [ "$CHANGES" = "success" ] || exit 1
+          if [ "$CODE" = "true" ]; then
+            [ "$CHECKS" = "success" ] || exit 1
+            [ "$REGTEST" = "success" ] || exit 1
+          fi

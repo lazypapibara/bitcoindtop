@@ -1,0 +1,23 @@
+{
+ "method": "getmininginfo",
+ "params": [],
+ "result": {
+  "bits": "1701e5ac",
+  "blockmintxfee": 1e-08,
+  "blocks": 974710,
+  "chain": "main",
+  "currentblocktx": 2319,
+  "currentblockweight": 3999743,
+  "difficulty": 148364561003867.4,
+  "networkhashps": 9.13734263288555e+20,
+  "next": {
+   "bits": "1701e5ac",
+   "difficulty": 148364561003867.4,
+   "height": 974711,
+   "target": "00000000000000000001e5ac0000000000000000000000000000000000000000"
+  },
+  "pooledtx": 43508,
+  "target": "00000000000000000001e5ac0000000000000000000000000000000000000000",
+  "warnings": []
+ }
+}

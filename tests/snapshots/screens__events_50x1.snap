@@ -1,0 +1,5 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+● Core 31.0.0 · cpu 12% · mem 38% · disk 60%

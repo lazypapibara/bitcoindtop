@@ -1,0 +1,10 @@
+{
+ "method": "getindexinfo",
+ "params": [],
+ "result": {
+  "coinstatsindex": {
+   "best_block_height": 974710,
+   "synced": true
+  }
+ }
+}

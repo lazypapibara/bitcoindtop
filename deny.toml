@@ -1,0 +1,105 @@
+# cargo-deny configuration. Run with `cargo deny --locked check`.
+# Every exception below needs a comment saying why, like the lint exceptions in the code.
+
+[graph]
+# Check the dependencies of the targets bitcoindtop is released for (Linux only), not the
+# host's: dependencies that only the development Mac pulls in never ship.
+targets = [
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+]
+
+[advisories]
+# Any advisory from the RustSec database fails the check, including unmaintained crates and yanked
+# versions. An advisory that doesn't apply goes into `ignore` with the reason.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Licenses compatible with bitcoindtop's MIT license. A new one needs a reason in the PR.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Unicode-3.0",
+  # foldhash, the hasher under ratatui's hash maps: a permissive licence like MIT.
+  "Zlib",
+]
+confidence-threshold = 0.95
+unused-allowed-license = "allow"
+
+[bans]
+# Two versions of one crate mean more code to build and to trust; an exception goes into `skip`.
+multiple-versions = "deny"
+# A dependency without a version requirement could resolve to anything.
+wildcards = "deny"
+# syn 3 builds serde's derive, syn 2 the derives under ratatui (strum, darling, thiserror,
+# instability); both run only at compile time and never reach the binary.
+skip = [{ crate = "syn@2.0.119", reason = "compile-time only: two generations of proc-macro crates" }]
+# Build scripts run code on the build machine; only the crates listed here may have one, and no crate
+# may ship executable files.
+[bans.build]
+# Only the crates named here may have a build script: a new dependency with one fails `cargo deny`
+# until it is reviewed. The list of names must match `bypass` below; CI checks they do.
+allow-build-scripts = [
+  "rustix",
+  "serde_core",
+  "serde_json",
+  "zmij",
+  "serde",
+  "proc-macro2",
+  "quote",
+  "thiserror",
+  "rustversion",
+  "libc",
+  "parking_lot_core",
+  "signal-hook",
+  "getrandom",
+]
+# Each of them pinned to the SHA-256 of its script: a new version whose script
+# changed fails `cargo deny check -D warnings` until it is read again and its hash updated here, so
+# an update can't slip a different script in. The hash is that of the file `build.rs` (or the path
+# the crate's Cargo.toml names) in the crate as published.
+bypass = [
+  # Probes the compiler for features and picks its backend (the raw Linux syscalls on our targets)
+  # by setting `cfg` flags; it compiles small test programs with rustc and writes nothing else.
+  # Reviewed for 1.1.6.
+  { crate = "rustix", build-script = "f7609b919173e7121493266d0f89db724a1e47bb105ebd05397f869639603eec" }, # compiler feature probes only
+  # serde_json and the two crates under it set `cfg` flags from the compiler's version and the
+  # target's pointer width; serde_core also writes one generated module into OUT_DIR. Nothing else.
+  # Reviewed for serde_core 1.0.229, serde_json 1.0.154 and zmij 1.0.23.
+  { crate = "serde_core", build-script = "7bc6b1eec8913ff4cd8e4b9b92cd04a82a4f38beb30a0b73a64c1e6e49f07b5f" }, # compiler feature probes and one generated module
+  { crate = "serde_json", build-script = "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881" }, # sets cfg flags from the target's pointer width
+  { crate = "zmij", build-script = "ad320bc635887879bdbbf1b9322da4a157ec2c5a4243bd7c2cf9b6884a3b2a41" }, # compiler version probe
+  # serde with `derive` and the proc-macro crates it builds with, which run only at compile time and
+  # never reach the binary. Their build scripts probe the compiler's version and features; serde's
+  # also writes one generated module into OUT_DIR. Reviewed for serde 1.0.229, proc-macro2 1.0.107
+  # and quote 1.0.47.
+  { crate = "serde", build-script = "e2ea6a7a82f5404c3e28cb055883c737ee7903367a10206fbb47b75c009f0eb3" }, # compiler feature probes and one generated module
+  { crate = "proc-macro2", build-script = "baeb20b52f6b536be8657a566591a507bb2e34a45cf8baa42b135510a0c3c729" }, # compiler feature probes
+  { crate = "quote", build-script = "cd6808c02e476b09a520105e2c6f6d325cccb1ecd542cbbcc836a0ae6f6fb0f1" }, # compiler version probe
+  # Under ratatui: thiserror's build script compiles a probe with rustc and writes one module
+  # of re-exports into OUT_DIR; rustversion, a proc-macro run only at compile time, reads
+  # `rustc --version`. Reviewed for thiserror 2.0.21 and rustversion 1.0.23.
+  { crate = "thiserror", build-script = "ccc38283604f99237ad2333bbe395259e29fdf2ff4e04a60a95de9e4499c09a3" }, # compiler feature probe and one generated module
+  { crate = "rustversion", build-script = "4438b108d5b198ca43ef0a78509da89861020674abd05166addd1c3058afbfa6" }, # reads the compiler's version, at compile time only
+  # Under crossterm. libc's build script reads `rustc --version` and sets `cfg` flags; it
+  # runs other tools only when building for FreeBSD or Emscripten. parking_lot_core's sets one flag
+  # when built with the thread sanitizer; signal-hook's compiles C only with a feature we don't use.
+  # Reviewed for libc 0.2.191, parking_lot_core 0.9.12 and signal-hook 0.3.18.
+  { crate = "libc", build-script = "e70593206df4d2a3138eab463567e0ae8f91c1bea565da4ab5370ea8986840ac" }, # compiler version probe and cfg flags
+  { crate = "parking_lot_core", build-script = "3698c936b75f8332d9b6b30a8a6838ea116c1ff0a819a025c9ea9696e4d8ce72" }, # one cfg flag under the thread sanitizer
+  { crate = "signal-hook", build-script = "3a95a69d2921f1c28922a141a671e23a061f358b6d831350043003e13ef96463" }, # empty without the extended-siginfo-raw feature
+  # Under insta, for tests only (tempfile): sets one flag under the memory sanitizer. Reviewed for
+  # getrandom 0.4.3.
+  { crate = "getrandom", build-script = "662faa06d7b2a9c5bea2c17a127a90e00b9f9b31105b0360da516e47cf816e95" }, # tests only; one cfg flag under the memory sanitizer
+]
+executables = "deny"
+include-dependencies = true
+
+[sources]
+# crates.io only: no other registry, no git dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

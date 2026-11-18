@@ -1,0 +1,21 @@
+{
+ "method": "getmempoolinfo",
+ "params": [],
+ "result": {
+  "bytes": 24482708,
+  "incrementalrelayfee": 1e-06,
+  "limitclustercount": 64,
+  "limitclustersize": 101000,
+  "loaded": true,
+  "maxdatacarriersize": 100000,
+  "maxmempool": 300000000,
+  "mempoolminfee": 1e-06,
+  "minrelaytxfee": 1e-06,
+  "optimal": true,
+  "permitbaremultisig": true,
+  "size": 43508,
+  "total_fee": 0.07926323,
+  "unbroadcastcount": 0,
+  "usage": 127003928
+ }
+}

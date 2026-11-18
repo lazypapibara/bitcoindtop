@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "render(&app, 80, 24)"
+---
+╭─┐Events┌───────────────────────────┐log: /home/satos…/debug.log · read-only┌─╮
+│ / peer 1▏ · Enter search · Esc clear                                         │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─┐Latest first┌─────────────────────────────────────────────────────┐5 of 12┌─╮
+│   11:04:33 · rpc Peer 192 disconnected: feeler, onion, v2                    │
+│   11:04:01 · rpc Peer 192 connected: feeler, onion, v2                       │
+│   11:02:33 · rpc Peer 191 disconnected: feeler, ipv4                         │
+│   11:02:01 · rpc Peer 191 connected: feeler, ipv4                            │
+│ ▶ 11:00:33 · rpc Peer 190 disconnected: feeler, ipv4, v2                     │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

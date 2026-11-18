@@ -1,0 +1,45 @@
+{
+ "method": "getblockstats",
+ "params": [
+  974710
+ ],
+ "result": {
+  "avgfee": 1686,
+  "avgfeerate": 3,
+  "avgtxsize": 850,
+  "blockhash": "000000000000000000013bc98361ffef15dd273a93a673f004bcc9870c56367d",
+  "feerate_percentiles": [
+   2,
+   2,
+   2,
+   4,
+   6
+  ],
+  "height": 974710,
+  "ins": 11305,
+  "maxfee": 169965,
+  "maxfeerate": 113,
+  "maxtxsize": 118858,
+  "medianfee": 619,
+  "mediantime": 1793910926,
+  "mediantxsize": 223,
+  "minfee": 13,
+  "minfeerate": 0,
+  "mintxsize": 66,
+  "outs": 5806,
+  "subsidy": 312500000,
+  "swtotal_size": 1773937,
+  "swtotal_weight": 3829993,
+  "swtxs": 2036,
+  "time": 1793912774,
+  "total_out": 1245937753216,
+  "total_size": 1814432,
+  "total_weight": 3991973,
+  "totalfee": 3596424,
+  "txs": 2134,
+  "utxo_increase": -5499,
+  "utxo_increase_actual": -5623,
+  "utxo_size_inc": -429344,
+  "utxo_size_inc_actual": -443262
+ }
+}

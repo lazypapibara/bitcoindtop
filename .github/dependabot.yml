@@ -1,0 +1,42 @@
+# Dependabot keeps the crates in Cargo.lock and the pinned GitHub Actions up to date.
+# Each update arrives as a PR that runs the full CI, cargo-deny and cargo-audit included, and is
+# reviewed like any other change; security updates are opened as soon as an advisory appears.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # New versions wait a week before Dependabot proposes them, so a compromised release is likely
+    # caught and yanked first; security updates don't wait.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+    # crossterm still depends on signal-hook 0.3; a second major version in the tree would fail
+    # cargo-deny, so 0.4 waits until crossterm moves to it.
+    ignore:
+      - dependency-name: signal-hook
+        versions: [">= 0.4"]
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: deps
+    ignore:
+      - dependency-name: signal-hook
+        versions: [">= 0.4"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci

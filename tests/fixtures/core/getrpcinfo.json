@@ -1,0 +1,13 @@
+{
+ "method": "getrpcinfo",
+ "params": [],
+ "result": {
+  "active_commands": [
+   {
+    "duration": 38,
+    "method": "getrpcinfo"
+   }
+  ],
+  "logpath": "/home/satoshi/.bitcoin/debug.log"
+ }
+}

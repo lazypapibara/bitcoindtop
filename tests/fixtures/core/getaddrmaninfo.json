@@ -1,0 +1,36 @@
+{
+ "method": "getaddrmaninfo",
+ "params": [],
+ "result": {
+  "all_networks": {
+   "new": 60000,
+   "total": 64000,
+   "tried": 4000
+  },
+  "cjdns": {
+   "new": 0,
+   "total": 0,
+   "tried": 0
+  },
+  "i2p": {
+   "new": 0,
+   "total": 0,
+   "tried": 0
+  },
+  "ipv4": {
+   "new": 40000,
+   "total": 42000,
+   "tried": 2000
+  },
+  "ipv6": {
+   "new": 8000,
+   "total": 8500,
+   "tried": 500
+  },
+  "onion": {
+   "new": 12000,
+   "total": 13500,
+   "tried": 1500
+  }
+ }
+}

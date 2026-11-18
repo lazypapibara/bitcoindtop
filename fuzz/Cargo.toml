@@ -1,0 +1,118 @@
+# Fuzz targets for every parser of outside input, run by `cargo fuzz` with the nightly
+# compiler in the weekly workflow. A package of its own, outside the release build, so libfuzzer-sys
+# never reaches the binary or its dependency checks.
+[package]
+name = "bitcoindtop-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bitcoindtop = { path = ".." }
+libfuzzer-sys = "0.4"
+serde_json = "1"
+
+# Its own workspace, so it never joins the main package's.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "http_response"
+path = "fuzz_targets/http_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "socks_reply"
+path = "fuzz_targets/socks_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bitcoin_conf"
+path = "fuzz_targets/bitcoin_conf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cookie"
+path = "fuzz_targets/cookie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jsonrpc_response"
+path = "fuzz_targets/jsonrpc_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc_types"
+path = "fuzz_targets/rpc_types.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "miner"
+path = "fuzz_targets/miner.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terminal_reply"
+path = "fuzz_targets/terminal_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "price"
+path = "fuzz_targets/price.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "itermcolors"
+path = "fuzz_targets/itermcolors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proc_files"
+path = "fuzz_targets/proc_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "node_log"
+path = "fuzz_targets/node_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "projected"
+path = "fuzz_targets/projected.rs"
+test = false
+doc = false
+bench = false

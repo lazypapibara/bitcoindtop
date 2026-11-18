@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "render(&app, 80, 24)"
+---
+╭─┐bitcoindtop log┌────────────────────────────────────────┐L or Esc to close┌─╮
+│ 08:01:05 ✖ price: the proxy answered �[2J nonsense                           │
+│ 08:00:00 ▲ getblockchaininfo: cannot connect to 127.0.0.1:8332: connection   │
+│ refused ×12                                                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

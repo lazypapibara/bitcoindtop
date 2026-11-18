@@ -1,0 +1,16 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+╭─┐Events┐log: /home….log · read-only┌─╮
+│ f ≥ info · s rpc + log · / · r raw   │
+╰──────────────────────────────────────╯
+╭─┐Latest first┌────────────┐12 of 12┌─╮
+│ ▶ 11:04 · Peer 192 disconnected: fe… │
+│   11:04 · Peer 192 connected: feele… │
+│   11:02 · Peer 191 disconnected: fe… │
+│   11:02 · Peer 191 connected: feele… │
+│   11:00 · Peer 190 disconnected: fe… │
+│   10:38 · Tor: onion service publis… │
+╰──────────────────────────────────────╯
+  1  2  3  4  5  6Evt            ▲2 · ?

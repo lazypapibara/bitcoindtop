@@ -1,0 +1,75 @@
+# Clippy configuration: the methods and types bitcoindtop must not use.
+# The one module allowed to use an entry says so with `#[expect(clippy::disallowed_..., reason = "...")]`.
+
+# Tests may stop at the first failure.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+disallowed-methods = [
+  # Bitcoindtop never runs other programs.
+  { path = "std::process::Command::new", reason = "bitcoindtop never runs other programs" },
+  # Exiting from deep inside skips restoring the terminal and flushing the log; main returns an ExitCode.
+  { path = "std::process::exit", reason = "return an ExitCode from main so the terminal is restored" },
+  { path = "std::process::abort", reason = "return an ExitCode from main so the terminal is restored" },
+  # One connector opens every socket and checks the allowlist.
+  { path = "std::net::TcpStream::connect", reason = "only net::connector opens sockets" },
+  { path = "std::net::TcpStream::connect_timeout", reason = "only net::connector opens sockets" },
+  # Host names are resolved only by the connector, for the RPC host and the Tor proxy; names
+  # reached through Tor are sent to the proxy and never looked up locally.
+  { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "only net::connector resolves names" },
+  # The log file is the only file bitcoindtop creates, and log::file creates it safely.
+  { path = "std::fs::File::create", reason = "only log::file creates files" },
+  { path = "std::fs::File::create_new", reason = "only log::file creates files" },
+  { path = "std::fs::File::options", reason = "only log::file opens files for writing" },
+  { path = "std::fs::OpenOptions::open", reason = "only log::file opens files for writing" },
+  { path = "std::fs::write", reason = "only log::file writes files" },
+  { path = "std::fs::create_dir", reason = "only log::file creates directories" },
+  { path = "std::fs::create_dir_all", reason = "only log::file creates directories" },
+  { path = "std::fs::DirBuilder::create", reason = "only log::file creates directories" },
+  { path = "std::fs::rename", reason = "only log::file renames files, to rotate the log" },
+  { path = "std::fs::set_permissions", reason = "only log::file changes permissions, on its own files" },
+  { path = "std::fs::File::set_permissions", reason = "only log::file changes permissions, on its own files" },
+  { path = "std::fs::remove_file", reason = "bitcoindtop deletes nothing" },
+  { path = "std::fs::remove_dir_all", reason = "bitcoindtop deletes nothing" },
+  # Every read has a size limit; use the io module.
+  { path = "std::fs::read", reason = "unbounded read: use io::read_file" },
+  { path = "std::fs::read_to_string", reason = "unbounded read: use io::read_file_to_string" },
+  { path = "std::io::Read::read_to_end", reason = "unbounded read: use io::read_limited" },
+  { path = "std::io::Read::read_to_string", reason = "unbounded read: use io::read_limited_to_string" },
+  { path = "std::io::BufRead::read_line", reason = "unbounded line: read with a limit" },
+  { path = "std::io::BufRead::lines", reason = "unbounded lines: read with a limit" },
+  { path = "std::io::Stdin::read_line", reason = "unbounded line: read with a limit" },
+  { path = "std::io::Stdin::lines", reason = "unbounded lines: read with a limit" },
+  # Also: more unbounded reads, more ways to write or link files, a socket
+  # outside the connector, and calls that panic or skip zeroize on outside data.
+  { path = "std::io::read_to_string", reason = "unbounded read: use io::read_limited_to_string" },
+  { path = "std::io::copy", reason = "unbounded copy: read with a limit" },
+  { path = "std::io::BufRead::read_until", reason = "unbounded read: read with a limit" },
+  { path = "std::io::BufRead::split", reason = "unbounded reads: read with a limit" },
+  { path = "std::os::unix::net::UnixStream::connect", reason = "only net::connector opens connections" },
+  { path = "std::fs::copy", reason = "only log::file writes files" },
+  { path = "std::fs::hard_link", reason = "bitcoindtop makes no links" },
+  { path = "std::os::unix::fs::symlink", reason = "bitcoindtop makes no links" },
+  { path = "std::fs::remove_dir", reason = "bitcoindtop deletes nothing" },
+  { path = "std::time::Duration::from_secs_f64", reason = "panics on NaN, negative or huge values: use try_from_secs_f64" },
+  { path = "std::time::Duration::from_secs_f32", reason = "panics on NaN, negative or huge values: use try_from_secs_f32" },
+  { path = "std::mem::forget", reason = "skips the destructor, and with it zeroize" },
+  { path = "std::boxed::Box::leak", reason = "skips the destructor, and with it zeroize" },
+  { path = "std::vec::Vec::remove", reason = "panics out of range: use get and retain, or a VecDeque" },
+  { path = "std::vec::Vec::insert", reason = "panics out of range" },
+  { path = "std::vec::Vec::drain", reason = "panics out of range: use a checked range" },
+]
+
+disallowed-types = [
+  # No other programs.
+  { path = "std::process::Command", reason = "bitcoindtop never runs other programs" },
+  # The connector is the only code that holds a socket; everything else works on Read + Write.
+  { path = "std::net::TcpStream", reason = "only net::connector opens sockets" },
+  # Bitcoindtop accepts no connections.
+  { path = "std::net::TcpListener", reason = "bitcoindtop never listens" },
+  { path = "std::net::UdpSocket", reason = "bitcoindtop never listens and uses no UDP" },
+  { path = "std::os::unix::net::UnixListener", reason = "bitcoindtop never listens" },
+  { path = "std::os::unix::net::UnixDatagram", reason = "bitcoindtop never listens" },
+]

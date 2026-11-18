@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "render(&app(screen, false), 80, 24)"
+---
+╭─┐Events┌──────────────────────────────────────────────────────┐log not read┌─╮
+│ f severity ≥ info · s sources rpc + log · / search · r raw log               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─┐Latest first┌──────────────────────────────────────────────────────┐0 of 0┌─╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ No events yet                                                                │
+│ The node's log isn't read: the node isn't on this machine.                   │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

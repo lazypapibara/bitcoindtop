@@ -1,0 +1,16 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+╭─┐Bitcoin Core┌──────────┐Enter more┌─╮
+│                                      │
+│ Version  31.0.0 · /Satoshi:31.0.0/   │
+│ Uptime   node 1d 3h · host 14d 6h    │
+│ Chain    main · not pruned · 745 GB  │
+│ Disk     ■■■■■■■■■■■■■■ 412 GB free  │
+│ Network  active · 6 in 10 out        │
+│ Latency  4 ms median · 31 ms max     │
+│                                      │
+│                                      │
+╰──────────────────────────────────────╯
+  1  2  3  4  5Node  6           ▲2 · ?

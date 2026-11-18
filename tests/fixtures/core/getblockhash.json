@@ -1,0 +1,7 @@
+{
+ "method": "getblockhash",
+ "params": [
+  974710
+ ],
+ "result": "000000000000000000013bc98361ffef15dd273a93a673f004bcc9870c56367d"
+}

@@ -1,0 +1,141 @@
+name: Weekly
+
+# Checks that don't depend on a change to the code, run once a week and by hand:
+# new security advisories against the dependencies, the minimum Rust version, the long-running tests
+# (`#[ignore]`d in normal runs, such as the 24-hour soak test) and fuzzing of every parser,
+# each target in a job of its own; run by hand, `fuzz_seconds` sets how long each target runs.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1" # Mondays at 05:17 UTC
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: How long each fuzz target runs, in seconds (600 by default; 3600 before a release)
+        required: false
+        default: "600"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_DENY_VERSION: 0.20.2
+  CARGO_AUDIT_VERSION: 0.22.2
+  CARGO_FUZZ_VERSION: 0.13.2
+
+jobs:
+  advisories:
+    name: New advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Cache the cargo-deny and cargo-audit binaries
+        id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deny
+            ~/.cargo/bin/cargo-audit
+          key: tools-${{ runner.os }}-deny-${{ env.CARGO_DENY_VERSION }}-audit-${{ env.CARGO_AUDIT_VERSION }}
+      - name: Install cargo-deny and cargo-audit
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: cargo install --locked "cargo-deny@$CARGO_DENY_VERSION" "cargo-audit@$CARGO_AUDIT_VERSION"
+      - run: cargo deny --locked check -D warnings advisories
+      - run: cargo audit --deny warnings
+      # The fuzz targets have a lockfile of their own.
+      - run: cargo audit --deny warnings --file fuzz/Cargo.lock
+
+  # The minimum Rust version only changes when Cargo.toml does, so once a week is enough.
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the rust-version from Cargo.toml
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "Minimum Rust version: $msrv"
+          rustup toolchain install "$msrv" --profile minimal && rustup default "$msrv"
+      - run: cargo check --locked --all-targets
+
+  long-tests:
+    name: Long tests (soak)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked --release -- --ignored
+
+  # The fuzz targets, listed for the job below, which runs each in a job of its own and in parallel,
+  # so a run of an hour a target takes about an hour.
+  fuzz-targets:
+    name: List the fuzz targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: List them
+        id: list
+        run: |
+          targets=$(ls fuzz/fuzz_targets | sed -n 's/\.rs$//p' | jq -R . | jq -sc .)
+          echo "targets=$targets" | tee -a "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    needs: fuzz-targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # cargo-fuzz needs the nightly compiler for its sanitizer instrumentation; only this job uses it.
+      - name: Cache the cargo-fuzz binary
+        id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: tools-${{ runner.os }}-fuzz-${{ env.CARGO_FUZZ_VERSION }}
+      - name: Install nightly Rust
+        run: rustup toolchain install nightly --profile minimal && rustup default nightly
+      - name: Install cargo-fuzz
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: cargo install --locked "cargo-fuzz@$CARGO_FUZZ_VERSION"
+      - name: Run the target
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_WANTED: ${{ inputs.fuzz_seconds || '600' }}
+        run: |
+          case "$SECONDS_WANTED" in
+            ''|*[!0-9]*) echo "::error::fuzz_seconds must be a whole number"; exit 1 ;;
+          esac
+          [ "$SECONDS_WANTED" -le 4800 ] || { echo "::error::at most 4800 seconds a target"; exit 1; }
+          cargo fuzz run "$TARGET" -- -max_total_time="$SECONDS_WANTED"
+      - name: Keep any crash for a regression test
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/

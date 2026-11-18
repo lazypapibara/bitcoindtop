@@ -1,0 +1,27 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+╭─┐Bitcoin Core┌─────────┐Enter more┌─╮╭─┐Networks┌────────────────────────────╮
+│                                     ││                                       │
+│                                     ││ Net    Reach   In  Out Full Block     │
+│                                     ││ IPv4   ✓       2    8    6     2      │
+│ Version  31.0.0 · /Satoshi:31.0.0/  ││ IPv6   ✗       1    0    0     0      │
+│ Uptime   node 1d 3h · host 14d 6h   ││ onion  ✓       3    2    2     0      │
+│ Chain    main · not pruned · 745 GB ││ I2P    ✗       0    0    0     0      │
+│ Disk     ■■■■■■■■■■■■■■ 412 GB free ││ CJDNS  ✗       0    0    0     0      │
+│ Network  active · 6 in 10 out       ││ Proxy  127.0.0.1:9050 · onion         │
+│ Latency  4 ms median · 31 ms max    ││                                       │
+│                                     ││ Local  demodemodemodem…emo.onion:8333 │
+│                                     ││                                       │
+│                                     ││                                       │
+╰─────────────────────────────────────╯╰───────────────────────────────────────╯
+╭─┐Memory┌──────────────────────────╮╭─┐Disks┌─────────────────────────────────╮
+│ Total     8.0 GB                  ││ /               18.0 GB free of 29.0 GB │
+│ Used      ■■■■■■■■  38%    3.0 GB ││ ■■■■■■■■■■■■■■■■■■■■■■■■■■■■■  62% free │
+│ Available ■■■■■■■■  62%    5.0 GB ││ /boot/…rmware 512.0 MB free of 640.0 MB │
+│ Cached    ■■■■■■■■  44%    3.5 GB ││ ■■■■■■■■■■■■■■■■■■■■■■■■■■■■■  80% free │
+│ Free      ■■■■■■■■  12%    1.0 GB ││ /mnt/ssd        412.0 GB free of 1.0 TB │
+│ Swap      ■■■■■■■■   0%       0 B ││ ■■■■■■■■■■■■■■■■■■■■■■■■■■■■■  40% free │
+╰───────────────────────────────────╯╰─────────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

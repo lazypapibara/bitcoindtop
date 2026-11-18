@@ -1,0 +1,16 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+╭─┐Peers┌─────────────┐x compact view┌─╮
+│ 16 peers · out 10 · in 6 · v2 8      │
+╰──────────────────────────────────────╯
+╭─┐Every field┌───────────┐← → 1–2/34┌─╮
+│     ID Type  Net                     │
+│     16 in    onion                   │
+│ ▶   15 in    ipv4                    │
+│     14 in    ipv6                    │
+│     13 in    onion                   │
+│     12 in    onion                   │
+╰──────────────────────────────────────╯
+  1  2Peers  3  4  5  6          ▲2 · ?

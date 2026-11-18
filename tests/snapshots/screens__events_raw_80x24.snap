@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "render(&app, 80, 24)"
+---
+╭─┐Events┌───────────────────────────┐log: /home/satos…/debug.log · read-only┌─╮
+│ f severity ≥ info · s sources rpc + log · / search · r raw log               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─┐Node log┌─────────────────────────────┐last 3 lines · read-only · r events┌─╮
+│ 2027-01-15T10:38:20Z torcontrol thread start                                 │
+│ 2027-01-15T10:38:30Z Got tor service ID (hidden)                             │
+│ 2027-01-15T10:38:40Z Shutdown done                                           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

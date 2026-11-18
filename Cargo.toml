@@ -1,0 +1,103 @@
+[package]
+name = "bitcoindtop"
+version = "0.7.0"
+edition = "2024"
+# The minimum Rust version; the weekly workflow builds with it.
+rust-version = "1.99"
+description = "A btop-style terminal dashboard for a Bitcoin Core node"
+license = "MIT"
+repository = "https://github.com/lazypapibara/bitcoindtop"
+readme = "README.md"
+keywords = ["bitcoin", "bitcoind", "tui", "dashboard", "monitoring"]
+categories = ["command-line-utilities"]
+# Off until the first release to crates.io.
+publish = false
+# Only what the binary needs: the original's code, the documents and the tools stay out of the package.
+# `CREDITS` is compiled in: `--credits` prints it.
+include = ["/src", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/CREDITS", "/README.md", "/bitcoindtop.1"]
+
+# Each dependency is here because writing it ourselves would be more code to get right.
+# Default features stay off.
+[dependencies]
+# Command line: tiny, no dependencies of its own.
+lexopt = { version = "0.3", default-features = false }
+# Safe wrappers for what std doesn't offer: the effective user (to check who owns the log file),
+# `O_NOFOLLOW` (to never follow a symlink when opening it), and the terminal's raw mode and a read
+# with a timeout for the palette query; `statvfs` later. Raw Linux syscalls, no libc.
+rustix = { version = "1", default-features = false, features = ["event", "fs", "param", "process", "std", "termios"] }
+# The terminal UI: buffers, styles, layout, widgets, and drawing through crossterm.
+ratatui = { version = "0.30", default-features = false, features = ["std", "crossterm"] }
+# The terminal itself: raw mode, the alternate screen, keys and resize events. The same
+# version as ratatui's backend; only `events`, which brings the resize signal.
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
+# Puts the terminal back when a signal ends the process: a thread waits for
+# the signals through a self-pipe, so no code runs in a signal handler and none of it is unsafe.
+# Already in the tree through crossterm, so nothing new is built.
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+# Reads `.itermcolors` theme files: a streaming XML reader that never expands entities or
+# fetches anything a DOCTYPE names. Its only dependency, memchr, is already in the tree.
+quick-xml = { version = "0.42", default-features = false }
+# Typed RPC responses: `derive` generates the parsing at compile time; only the fields we use
+# are declared, and unknown ones are ignored.
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+# JSON for the price and JSON-RPC; its recursion limit stays on. `raw_value` lets a reply's
+# result be read straight into its type, without building a generic JSON tree first.
+serde_json = { version = "1", default-features = false, features = ["std", "raw_value"] }
+# Clears passwords and cookies from memory when they are dropped. No dependencies.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+# Snapshot tests of the screens at every size and colour depth:
+# readable text files, reviewed like code. Never in the binary.
+insta = { version = "1", default-features = false }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# Unwinding lets the panic hook and the terminal guard restore the terminal.
+panic = "unwind"
+strip = true
+# Integer overflow is an error in release builds too, never a silent wrap.
+overflow-checks = true
+
+# The code rules, enforced by the compiler and by clippy. CI denies every warning.
+[lints.rust]
+# No unsafe code anywhere in bitcoindtop; `forbid` can't be overridden further down.
+unsafe_code = "forbid"
+# Every public item has a comment.
+missing_docs = "deny"
+unused_qualifications = "warn"
+
+[lints.clippy]
+# Private items too.
+missing_docs_in_private_items = "deny"
+# Errors are handled, never turned into crashes or dropped.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+let_underscore_must_use = "deny"
+# No truncating or sign-changing casts, no unchecked indexing.
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+indexing_slicing = "deny"
+# The methods and types listed in clippy.toml.
+disallowed_methods = "deny"
+disallowed_types = "deny"
+# Every exception to a lint is an `#[expect(..., reason = "...")]`: it says why, and it fails once
+# the exception is no longer needed.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+# Output goes through explicit writers that handle a closed stdout; the UI never prints.
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+# Against more panics on outside data, and destructors (zeroize) skipped.
+string_slice = "deny"
+unreachable = "deny"
+mem_forget = "deny"
+missing_asserts_for_indexing = "deny"
+unwrap_in_result = "deny"
+panic_in_result_fn = "deny"

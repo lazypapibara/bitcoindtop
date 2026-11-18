@@ -1,0 +1,82 @@
+{
+ "method": "getnetworkinfo",
+ "params": [],
+ "result": {
+  "connections": 10,
+  "connections_in": 0,
+  "connections_out": 10,
+  "incrementalfee": 1e-06,
+  "inv_buckets": {
+   "inbound": {
+    "backlog": 0,
+    "count_tok": 420,
+    "size_tok": 50000000
+   },
+   "outbound": {
+    "backlog": 0,
+    "count_tok": 420,
+    "size_tok": 50000000
+   }
+  },
+  "localaddresses": [
+   {
+    "address": "if2s75bvqtxeplkbn3mics2msuyhupqoif2s75bvqtxeplkbn3mics2m.onion",
+    "port": 8333,
+    "score": 4
+   }
+  ],
+  "localrelay": true,
+  "localservices": "0000000000000c09",
+  "localservicesnames": [
+   "NETWORK",
+   "WITNESS",
+   "NETWORK_LIMITED",
+   "P2P_V2"
+  ],
+  "networkactive": true,
+  "networks": [
+   {
+    "limited": false,
+    "name": "ipv4",
+    "proxy": "",
+    "proxy_randomize_credentials": false,
+    "reachable": true
+   },
+   {
+    "limited": true,
+    "name": "ipv6",
+    "proxy": "",
+    "proxy_randomize_credentials": false,
+    "reachable": false
+   },
+   {
+    "limited": false,
+    "name": "onion",
+    "proxy": "127.0.0.1:9050",
+    "proxy_randomize_credentials": true,
+    "reachable": true
+   },
+   {
+    "limited": true,
+    "name": "i2p",
+    "proxy": "",
+    "proxy_randomize_credentials": false,
+    "reachable": false
+   },
+   {
+    "limited": true,
+    "name": "cjdns",
+    "proxy": "",
+    "proxy_randomize_credentials": false,
+    "reachable": false
+   }
+  ],
+  "protocolversion": 70017,
+  "relayfee": 1e-06,
+  "subversion": "/Satoshi:31.0.0/",
+  "timeoffset": 0,
+  "tx_send_rate": 14,
+  "version": 310000,
+  "warnings": []
+ }
+}

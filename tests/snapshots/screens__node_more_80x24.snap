@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "render(&app, 80, 24)"
+---
+╭─┐Indexes┌─────────────────────┐Esc back┌─╮╭─┐Chain tips┌─────────────────────╮
+│ txindex                   — off          ││ active         974,710           │
+│ basic block filter index  — off          ││ valid-fork     1 · 974,400       │
+│ coinstatsindex            ✓ synced       ││ valid-headers  0                 │
+│                                          ││ headers-only   0                 │
+╰──────────────────────────────────────────╯╰──────────────────────────────────╯
+╭─┐Host┌─────────────────────╮╭─┐Processes┌────────────────────────────────────╮
+│ Uptime      14d 6h         ││     PID Program                 CPU%    Memory │
+│ Load        0.84 0.91 0.77 ││     812 bitcoind                21.0    2.2 GB │
+│ Temperature 52°C           ││     640 /usr/bin/tor             4.0  180.0 MB │
+│ Disk read   ↑ 1.9 MB/s     ││    9120 bitcoindtop              1.2    6.0 MB │
+│ Disk write  ↓ 488.3 KB/s   ││       1 /sbin/init               0.0   12.0 MB │
+│                            ││      15 [kworker/0:1-events]       —       0 B │
+│ ⣿⣿⣿⣿⣶⣶⣦⣤⣄⣀⠀⢀⣀⣠⣤⣴⣶⣶⣿⣿⣿⣿⣿⣿⣷⣶ ││     530 systemd-journald         0.0   40.0 MB │
+│ ⠀⠀⠈⠉⠉⠉⠉⠉⠉⠉⠀⠀⠀⠈⠉⠉⠉⠉⠉⠉⠉⠀⠀⠀⠈⠉ ││     702 /usr/sbin/sshd           0.0    8.0 MB │
+╰────────────────────────────╯╰────────────────────────────────────────────────╯
+╭─┐Local addresses and address manager┌──────────╮╭─┐Private broadcast┌────────╮
+│ demodemodemodemodemodem…emodemodemo.onion:8333 ││                            │
+│                                                ││                            │
+│              new    tried                      ││ On · 2 transactions queued │
+│ IPv4      40,000    2,000                      ││                            │
+│ onion     12,000    1,500                      ││                            │
+╰────────────────────────────────────────────────╯╰────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

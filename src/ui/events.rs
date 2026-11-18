@@ -1,0 +1,461 @@
+//! The Events screen: what happened, latest first; and the overview's recent events and banner.
+//!
+//! The events come from the collector, found by comparing the node's reads and in its log, and from
+//! the UI itself (the price source), merged by time. The list's columns go in this order as the
+//! window narrows: the detail beside it, the date, then the source.
+//!
+//! - `f` raises the least severity listed, `s` steps through the sources, `/` searches;
+//! - the selected event's detail stands beside the list in wide windows, following the selection;
+//!   in others `Enter` opens it full screen: the event and the node's log lines around it;
+//! - `r` shows the node's log raw, its last lines, for when the patterns miss something.
+//!
+//! Text from the node (its warnings, its log, miners' names) goes through the sanitiser; addresses
+//! in the log were masked when read, under `--hide-addresses`.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
+
+use super::app::{App, EventsView};
+use super::common::{self, Ctx, fit, put, v};
+use super::layout::{self, Width};
+use super::theme::Theme;
+use super::widgets::{self, Symbols};
+use crate::collector::NodeLog;
+use crate::model::events::{Event, Severity, Source};
+use crate::{format, sanitize, time};
+
+/// The width of the detail beside the list in the wide layout.
+const DETAIL_WIDE: u16 = 56;
+/// The fewest rows for the wide layout.
+const WIDE_ROWS: u16 = 20;
+/// The header panel's height.
+const HEADER: u16 = 3;
+/// How long an error stays in the overview's banner, seconds.
+const BANNER_SECONDS: u64 = 15 * 60;
+/// How close in time the log lines shown in the detail are to the event, seconds.
+const AROUND_SECONDS: u64 = 60;
+/// How many of those lines are shown.
+const AROUND_LINES: usize = 6;
+
+/// An event as listed: whether it is the UI's (the price) rather than the collector's, and its id,
+/// which together name it while others come; and the event.
+#[derive(Clone, Copy, Debug)]
+pub struct Row<'a> {
+    /// The event's key: the UI's or the collector's, and its id.
+    pub key: (bool, u64),
+    /// The event.
+    pub event: &'a Event,
+}
+
+/// Every event, latest first: the collector's and the UI's, merged.
+fn all(app: &App) -> Vec<Row<'_>> {
+    let collected = app.overview.as_ref().map(|o| o.events.iter());
+    let mut rows: Vec<Row<'_>> = collected
+        .into_iter()
+        .flatten()
+        .map(|event| Row { key: (false, event.id), event })
+        .chain(app.events.iter().map(|event| Row { key: (true, event.id), event }))
+        .collect();
+    rows.sort_by(|a, b| b.event.time.cmp(&a.event.time).then(b.key.cmp(&a.key)));
+    rows
+}
+
+/// The events the Events screen lists, latest first: those of the least severity and the source
+/// chosen, containing the search in any case.
+pub fn rows(app: &App) -> Vec<Row<'_>> {
+    let view = &app.events_view;
+    let search = view.search.to_lowercase();
+    all(app)
+        .into_iter()
+        .filter(|row| row.event.kind.severity() >= view.severity)
+        .filter(|row| view.source.is_none_or(|source| row.event.kind.source() == source))
+        .filter(|row| search.is_empty() || row.event.kind.to_string().to_lowercase().contains(&search))
+        .collect()
+}
+
+/// The selected row of a list with `keys`: the selected event's, or the remembered row when that
+/// event has gone; `None` when the list is empty.
+pub fn selected_row(view: &EventsView, keys: &[(bool, u64)]) -> Option<usize> {
+    let last = keys.len().checked_sub(1)?;
+    let by_key = view.selected.and_then(|key| keys.iter().position(|&k| k == key));
+    Some(by_key.unwrap_or(view.row.min(last)))
+}
+
+/// The severity's mark and style.
+fn mark(ctx: &Ctx<'_>, severity: Severity) -> Span<'static> {
+    match severity {
+        Severity::Info => Span::styled("·", ctx.styles.faint),
+        Severity::Warning => Span::styled("▲", ctx.styles.warning),
+        Severity::Error => Span::styled("✖", ctx.styles.error),
+    }
+}
+
+/// The severity in a word.
+fn severity_word(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Info => "info",
+        Severity::Warning => "warning",
+        Severity::Error => "error",
+    }
+}
+
+/// The source in a word.
+fn source_word(source: Source) -> &'static str {
+    match source {
+        Source::Rpc => "rpc",
+        Source::Log => "log",
+    }
+}
+
+/// The event's text, safe to draw.
+fn text(event: &Event) -> String {
+    sanitize::for_screen(&event.kind.to_string()).into_owned()
+}
+
+/// The state of the node's log.
+fn log_state(app: &App) -> &NodeLog {
+    /// Before the first reading.
+    static OFF: NodeLog = NodeLog::Off;
+    app.overview.as_ref().map_or(&OFF, |o| &o.node_log)
+}
+
+/// Why the node's log isn't read, if it isn't; `None` while it is.
+fn log_reason(app: &App) -> Option<String> {
+    match log_state(app) {
+        NodeLog::Off => Some("The node's log isn't read: the node isn't on this machine.".to_owned()),
+        NodeLog::Looking => Some("Looking for the node's log…".to_owned()),
+        NodeLog::Reading(_) => None,
+        NodeLog::Unreadable(path, error) => Some(format!(
+            "Can't read the node's log {}: {}",
+            sanitize::for_screen(&path.to_string_lossy()),
+            sanitize::for_screen(error)
+        )),
+    }
+}
+
+/// The log's state in a few words, for the header's border, in about `width` cells.
+fn log_hint(app: &App, width: usize) -> String {
+    match log_state(app) {
+        NodeLog::Off => "log not read".to_owned(),
+        NodeLog::Looking => "log: looking…".to_owned(),
+        NodeLog::Unreadable(..) => "log unreadable".to_owned(),
+        NodeLog::Reading(path) => {
+            let path = sanitize::for_screen(&path.to_string_lossy()).into_owned();
+            format!("log: {} · read-only", format::shorten_middle(&path, width.saturating_sub(18).max(10)))
+        }
+    }
+}
+
+/// Draws the Events screen into `area`.
+pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols: Symbols, now: u64) {
+    let ctx = Ctx { app, theme, styles: theme.styles(), symbols, now };
+    let view = &app.events_view;
+    let parts = common::rows(area, &[HEADER.min(area.height), area.height.saturating_sub(HEADER)]);
+    let (Some(&top), Some(&body)) = (parts.first(), parts.get(1)) else { return };
+    let class = layout::classes(area.width, area.height).0;
+    let wide = class == Width::Wide && area.height >= WIDE_ROWS;
+    header(frame, top, &ctx, wide);
+    if view.raw {
+        raw(frame, body, &ctx);
+        return;
+    }
+    let listed = rows(app);
+    let keys: Vec<(bool, u64)> = listed.iter().map(|r| r.key).collect();
+    let selected = selected_row(view, &keys);
+    app.events_beside.set(wide);
+    let chosen = selected.and_then(|row| listed.get(row)).map(|r| r.event);
+    if view.detail && !wide {
+        detail(frame, body, &ctx, chosen);
+        return;
+    }
+    if wide {
+        let split = Layout::horizontal([Constraint::Fill(1), Constraint::Length(DETAIL_WIDE)]).split(body);
+        if let [list_area, detail_area] = split[..] {
+            list(frame, list_area, &ctx, &listed, selected, class);
+            detail(frame, detail_area, &ctx, chosen);
+        }
+    } else {
+        list(frame, body, &ctx, &listed, selected, class);
+    }
+}
+
+/// The header: the filters, the search, the keys, and the log's state in the border; `Enter` only
+/// when the detail isn't already `beside` the list.
+fn header(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, beside: bool) {
+    let view = &ctx.app.events_view;
+    let hint = log_hint(ctx.app, usize::from(area.width) / 2);
+    let block = widgets::panel_with_hints("Events", ctx.theme.accent.events, &[("", &hint)], &ctx.styles, ctx.symbols);
+    let key = |text: &'static str| Span::styled(text, ctx.styles.key);
+    let label = |text: String| Span::styled(text, ctx.styles.label);
+    let dot = || Span::styled(" · ", ctx.styles.faint);
+    let mut spans = Vec::new();
+    if view.typing {
+        spans.extend([
+            key("/ "),
+            v(sanitize::for_screen(&view.search).into_owned()),
+            Span::styled("▏", ctx.styles.key),
+            dot(),
+            key("Enter"),
+            label(" search".to_owned()),
+            dot(),
+            key("Esc"),
+            label(" clear".to_owned()),
+        ]);
+    } else {
+        // Compact windows keep the values and the keys, without the words around them.
+        let compact = layout::classes(area.width, area.height).0 == Width::Compact;
+        let sources = match view.source {
+            None => "rpc + log",
+            Some(Source::Rpc) => "rpc only",
+            Some(Source::Log) => "log only",
+        };
+        let severity = severity_word(view.severity);
+        let (severity, sources) = if compact {
+            (format!(" ≥ {severity}"), format!(" {sources}"))
+        } else {
+            (format!(" severity ≥ {severity}"), format!(" sources {sources}"))
+        };
+        spans.extend([key("f"), label(severity), dot(), key("s"), label(sources), dot(), key("/")]);
+        if !view.search.is_empty() {
+            spans.push(v(format!(" “{}”", sanitize::for_screen(&view.search))));
+        } else if !compact {
+            spans.push(label(" search".to_owned()));
+        }
+        spans.extend([dot(), key("r"), label(if compact { " raw" } else { " raw log" }.to_owned())]);
+        if !beside && layout::classes(area.width, area.height).0 >= Width::Regular {
+            spans.extend([dot(), key("Enter"), label(" detail".to_owned())]);
+        }
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+/// One event as a line of the list, in the columns that fit `width` cells of a window of `class`.
+fn line(ctx: &Ctx<'_>, event: &Event, class: Width, width: usize) -> Vec<Span<'static>> {
+    let clock = time::clock(event.time);
+    let (lead, gap) = match class {
+        Width::Wide => (format!("{} {clock}  ", time::date(event.time)), "  "),
+        Width::Regular | Width::Narrow => (format!("{clock} "), " "),
+        Width::Compact => (format!("{} ", clock.get(..5).unwrap_or(&clock)), " "),
+    };
+    let mut used = lead.chars().count() + 1 + gap.chars().count();
+    let mut spans = vec![Span::styled(lead, ctx.styles.label), mark(ctx, event.kind.severity()), v(gap)];
+    if class != Width::Compact {
+        let source = format!("{}{gap}", source_word(event.kind.source()));
+        used += source.chars().count();
+        spans.push(Span::styled(source, ctx.styles.faint));
+    }
+    spans.push(v(fit(&text(event), width.saturating_sub(used))));
+    spans
+}
+
+/// The list, latest first, scrolled to keep the selection in view.
+fn list(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, listed: &[Row<'_>], selected: Option<usize>, class: Width) {
+    let total = all(ctx.app).len();
+    let count = format!("{} of {total}", listed.len());
+    let block =
+        widgets::panel_with_hints("Latest first", ctx.theme.accent.events, &[("", &count)], &ctx.styles, ctx.symbols);
+    let inner = block.inner(area);
+    if listed.is_empty() {
+        let first = if total == 0 { "No events yet" } else { "No events match the filters" };
+        let mut lines = vec![Line::styled(first, ctx.styles.faint)];
+        if let Some(reason) = log_reason(ctx.app) {
+            lines.push(Line::styled(reason, ctx.styles.faint));
+        }
+        put(frame, area, block, lines);
+        return;
+    }
+    let height = usize::from(inner.height);
+    let width = usize::from(inner.width).saturating_sub(2);
+    let offset = (selected.unwrap_or(0) + 1).saturating_sub(height);
+    let mut lines = Vec::new();
+    for (i, row) in listed.iter().enumerate().skip(offset).take(height) {
+        let mine = selected == Some(i);
+        let mut spans = vec![if mine { Span::styled("▶ ", ctx.styles.key) } else { v("  ") }];
+        spans.extend(line(ctx, row.event, class, width));
+        let line = Line::from(spans);
+        lines.push(if mine { line.style(ctx.styles.selected) } else { line });
+    }
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The selected event: when, how serious, from where, what it says, and the node's log lines around
+/// it.
+fn detail(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, event: Option<&Event>) {
+    let hints: &[(&str, &str)] = if ctx.app.events_view.detail { &[("Esc", "back")] } else { &[] };
+    let block = widgets::panel_with_hints("Selected event", ctx.theme.accent.events, hints, &ctx.styles, ctx.symbols);
+    let Some(event) = event else {
+        put(frame, area, block, vec![Line::styled("Select an event with ↑ ↓", ctx.styles.faint)]);
+        return;
+    };
+    let inner = block.inner(area);
+    let kind = &event.kind;
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(format!("{} {}  ", time::date(event.time), time::clock(event.time)), ctx.styles.label),
+            mark(ctx, kind.severity()),
+            v(format!(" {} · {}", severity_word(kind.severity()), source_word(kind.source()))),
+        ]),
+        Line::raw(""),
+        Line::styled(text(event), ctx.styles.strong),
+    ];
+    let near = around(ctx.app, event.time);
+    if !near.is_empty() {
+        lines.push(Line::raw(""));
+        let width = usize::from(inner.width);
+        lines.extend(near.into_iter().map(|line| Line::styled(fit(&line, width), ctx.styles.faint)));
+    }
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// The node's log lines within [`AROUND_SECONDS`] of `time`, at most [`AROUND_LINES`] of the
+/// nearest, oldest first, as time and message.
+fn around(app: &App, time: u64) -> Vec<String> {
+    let Some(overview) = &app.overview else { return Vec::new() };
+    let near: Vec<(u64, String)> = overview
+        .log_lines
+        .iter()
+        .filter_map(|line| {
+            let parsed = crate::nodelog::parse(line);
+            let at = parsed.time?;
+            (at.abs_diff(time) <= AROUND_SECONDS)
+                .then(|| (at, format!("{} {}", time::clock(at), sanitize::for_screen(parsed.message))))
+        })
+        .collect();
+    let first = near.iter().position(|(at, _)| *at >= time).unwrap_or(near.len());
+    let start = first.saturating_sub(AROUND_LINES / 2).min(near.len().saturating_sub(AROUND_LINES));
+    near.into_iter().skip(start).take(AROUND_LINES).map(|(_, line)| line).collect()
+}
+
+/// The node's log raw: its last lines, newest at the bottom.
+fn raw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
+    let kept: Vec<&str> =
+        ctx.app.overview.as_ref().map(|o| o.log_lines.iter().map(|l| &**l).collect()).unwrap_or_default();
+    let count = format!("last {} lines · read-only", kept.len());
+    let block = widgets::panel_with_hints(
+        "Node log",
+        ctx.theme.accent.events,
+        &[("", &count), ("r", "events")],
+        &ctx.styles,
+        ctx.symbols,
+    );
+    let inner = block.inner(area);
+    if kept.is_empty() {
+        let reason = log_reason(ctx.app).unwrap_or_else(|| "No lines read yet.".to_owned());
+        put(frame, area, block, vec![Line::styled(reason, ctx.styles.faint)]);
+        return;
+    }
+    let height = usize::from(inner.height);
+    let width = usize::from(inner.width);
+    let shown: Vec<Line<'static>> = kept
+        .iter()
+        .skip(kept.len().saturating_sub(height))
+        .map(|line| Line::raw(fit(&sanitize::for_screen(line), width)))
+        .collect();
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(shown), inner);
+}
+
+/// The overview's recent events, latest first, unfiltered, with the key to the Events screen.
+pub(super) fn recent(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
+    let block = widgets::panel_with_hints(
+        "Recent events",
+        ctx.theme.accent.events,
+        &[("6", "Events")],
+        &ctx.styles,
+        ctx.symbols,
+    );
+    let inner = block.inner(area);
+    let listed = all(ctx.app);
+    if listed.is_empty() {
+        put(frame, area, block, vec![Line::styled("No events yet", ctx.styles.faint)]);
+        return;
+    }
+    let width = usize::from(inner.width);
+    let lines: Vec<Line<'static>> = listed
+        .iter()
+        .take(usize::from(inner.height))
+        .map(|row| Line::from(line(ctx, row.event, Width::Compact, width)))
+        .collect();
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The overview's banner: the latest error of the last [`BANNER_SECONDS`], if any, in `width`
+/// cells.
+pub(super) fn banner(ctx: &Ctx<'_>, width: usize) -> Option<Line<'static>> {
+    let row = all(ctx.app).into_iter().find(|row| {
+        row.event.kind.severity() == Severity::Error && row.event.time.saturating_add(BANNER_SECONDS) >= ctx.now
+    })?;
+    let lead = format!(" ✖ {} ", time::clock(row.event.time));
+    let tail = " · 6 Events ";
+    let room = width.saturating_sub(lead.chars().count() + tail.chars().count());
+    Some(Line::from(vec![
+        Span::styled(lead, ctx.styles.error),
+        Span::styled(fit(&text(row.event), room), ctx.styles.error),
+        Span::styled(" · ", ctx.styles.faint),
+        Span::styled("6", ctx.styles.key),
+        Span::styled(" Events ", ctx.styles.label),
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collector::Overview;
+    use crate::model::events::{Events, Kind};
+
+    /// An app whose collector found `kinds`, one a minute.
+    fn app_with(kinds: Vec<Kind>) -> App {
+        let mut events = Events::default();
+        for (i, kind) in (0_u64..).zip(kinds) {
+            events.push(1_800_000_000 + 60 * i, kind);
+        }
+        let overview = Overview { events: std::sync::Arc::new(events), ..Overview::default() };
+        App { overview: Some(Box::new(overview)), ..App::default() }
+    }
+
+    /// The list is latest first, merges the UI's events, and follows the filters and the search.
+    #[test]
+    fn filters_and_search() {
+        let mut app = app_with(vec![
+            Kind::Network { active: false },
+            Kind::Log { severity: Severity::Error, text: "Disk space is too low!".into() },
+            Kind::Synced { height: 5 },
+        ]);
+        app.events.push(1_800_000_090, Kind::Price { reachable: true, shown_from: None });
+        let texts = |app: &App| rows(app).iter().map(|r| r.event.kind.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            texts(&app),
+            [
+                "Initial download finished at block 5",
+                "Price source reachable again",
+                "Disk space is too low!",
+                "Network turned off: no peer connections"
+            ]
+        );
+        app.events_view.severity = Severity::Warning;
+        assert_eq!(texts(&app), ["Disk space is too low!", "Network turned off: no peer connections"]);
+        app.events_view.source = Some(Source::Log);
+        assert_eq!(texts(&app), ["Disk space is too low!"]);
+        app.events_view = EventsView { search: "DOWNLOAD".into(), ..EventsView::default() };
+        assert_eq!(texts(&app), ["Initial download finished at block 5"]);
+    }
+
+    /// The banner shows the latest error of the last quarter of an hour, and nothing after.
+    #[test]
+    fn banner_shows_recent_errors() {
+        let app = app_with(vec![Kind::Log { severity: Severity::Error, text: "Disk space is too low!".into() }]);
+        let palette = crate::ui::term::palette::Palette::default();
+        let theme = Theme::new(&crate::ui::theme::Source::Terminal, crate::ui::term::Depth::C256, &palette);
+        let ctx = |now| Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now };
+        let shown = banner(&ctx(1_800_000_000 + 600), 80).map(|l| l.to_string());
+        assert!(shown.is_some_and(|l| l.contains("Disk space is too low!") && l.contains("6 Events")));
+        assert!(banner(&ctx(1_800_000_000 + BANNER_SECONDS + 1), 80).is_none());
+    }
+}

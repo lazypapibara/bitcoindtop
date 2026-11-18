@@ -1,0 +1,11 @@
+{
+ "method": "estimatesmartfee",
+ "params": [
+  2
+ ],
+ "result": {
+  "blocks": 2,
+  "estimator": "mempool_policy",
+  "feerate": 1.875e-05
+ }
+}

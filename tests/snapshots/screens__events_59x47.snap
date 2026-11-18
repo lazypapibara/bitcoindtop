@@ -1,0 +1,51 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+╭─┐Events┌─────────────────┐log: /home…g.log · read-only┌─╮
+│ f ≥ info · s rpc + log · / · r raw                      │
+╰─────────────────────────────────────────────────────────╯
+╭─┐Latest first┌───────────────────────────────┐12 of 12┌─╮
+│ ▶ 11:04 · Peer 192 disconnected: feeler, onion, v2      │
+│   11:04 · Peer 192 connected: feeler, onion, v2         │
+│   11:02 · Peer 191 disconnected: feeler, ipv4           │
+│   11:02 · Peer 191 connected: feeler, ipv4              │
+│   11:00 · Peer 190 disconnected: feeler, ipv4, v2       │
+│   10:38 · Tor: onion service published                  │
+│   10:31 ▲ Node warning: This is a pre-release test bui… │
+│   10:25 ✖ Couldn't listen: Cannot connect to 127.0.0.1… │
+│   10:18 · Reorganisation: 1 block replaced at height 9… │
+│   10:11 ▲ Potential stale tip: no new block for 34 min… │
+│   10:08 · Price source unreachable; showing the price … │
+│   10:05 ▲ Mempool full: minimum fee rose to 1.08 sat/vB │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+│                                                         │
+╰─────────────────────────────────────────────────────────╯
+  1  2  3  4  5  6Evt                               ▲2 · ?

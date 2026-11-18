@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "render(&app(Screen::Mempool, true), 80, 24)"
+---
+╭─┐Keys┌───────────────────────────────────────────────────┐? or Esc to close┌─╮
+│ 1–6 / Tab       switch screen                                                │
+│ ↑ ↓ PgUp PgDn   move the selection (Peers, Events)                           │
+│ Home End        first / last row                                             │
+│ Enter           open the detail; the other panels (Node)                     │
+│ Esc             back; close the help or the log                              │
+│ s               change the sort (Peers); the sources (Events)                │
+│ x               extended peer view                                           │
+│ ← →             scroll the extended view                                     │
+│ f               least severity listed (Events)                               │
+│ /               search (Events)                                              │
+│ r               the node's log, raw (Events)                                 │
+│ L               bitcoindtop's own log                                        │
+│ + -             read the node more or less often: every 2.0 s                │
+│ ?               this help                                                    │
+│ q  Ctrl+C       quit                                                         │
+│                                                                              │
+│ Theme terminal · colours 256 (from TERM) · braille graphs                    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ bitcoindtop 0.7.0 · © 2026 lazypapibara · MIT License                        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

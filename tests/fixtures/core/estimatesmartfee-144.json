@@ -1,0 +1,11 @@
+{
+ "method": "estimatesmartfee",
+ "params": [
+  144
+ ],
+ "result": {
+  "blocks": 137,
+  "estimator": "block_policy",
+  "feerate": 1.04e-06
+ }
+}

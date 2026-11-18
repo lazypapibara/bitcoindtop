@@ -1,0 +1,5 @@
+{
+ "error": "error code: -32601\nerror message:\nPrivate broadcast is not enabled. Ensure you're running Bitcoin Core with -privatebroadcast=1.",
+ "method": "getprivatebroadcastinfo",
+ "params": []
+}

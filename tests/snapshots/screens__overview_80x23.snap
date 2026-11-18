@@ -1,0 +1,27 @@
+---
+source: tests/screens.rs
+expression: "render(&app, width, height)"
+---
+╭─┐Bitcoin Core┌─────────╮╭─┐System┌───────────────╮╭─┐Network┌────────────────╮
+│                        ││                        ││                          │
+│ Height  900,018        ││ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  ││ ↓ 117.2 KB/s ↑ 39.1 KB/s │
+│ Headers 900,018 ✓      ││ Freq 1.8 GHz · 4 cores ││ Total ↓ 10.9 GB ↑ 3.6 GB │
+│ Verify  100.00%        ││ RAM  ■■■■■■■ 3.0/8.0G  ││ Out   8 full · 2 block   │
+│ Peers   10 out · 6 in  ││ Swap ■■■■■■■ 0.0/2.0G  ││ v2    8/16               │
+│ Mempool 22,611 tx      ││ Load 0.84  Temp 52°C   ││ IPv4 10  onion 5  IPv6 1 │
+│ Diff    135.0 T        ││ Disk 412 GB free       ││ Top   Knots:20251010 ×4  │
+│                        ││                        ││                          │
+╰────────────────────────╯╰────────────────────────╯╰──────────────────────────╯
+╭─┐Networks┌───────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│ Net    Reach   In  Out Full Block  Limited                                   │
+│ IPv4   ✓       2    8    6     2  no                                         │
+│ IPv6   ✗       1    0    0     0  yes                                        │
+│ onion  ✓       3    2    2     0  no                                         │
+│ I2P    ✗       0    0    0     0  yes                                        │
+│ CJDNS  ✗       0    0    0     0  yes                                        │
+│ Proxy  127.0.0.1:9050 · onion                                                │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

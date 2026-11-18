@@ -1,0 +1,18 @@
+{
+ "method": "getchaintips",
+ "params": [],
+ "result": [
+  {
+   "branchlen": 0,
+   "hash": "000000000000000000013bc98361ffef15dd273a93a673f004bcc9870c56367d",
+   "height": 974710,
+   "status": "active"
+  },
+  {
+   "branchlen": 1,
+   "hash": "000000000000000000005c1f917e558adf7d182c64a5f397241bbae68829be6c",
+   "height": 974400,
+   "status": "valid-fork"
+  }
+ ]
+}

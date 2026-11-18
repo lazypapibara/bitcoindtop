@@ -1,0 +1,594 @@
+//! Themes: every colour the screens use, by role, ready for the terminal.
+//!
+//! A theme starts from a **scheme**, the 16 ANSI colours plus foreground and background: a bundled
+//! one ([`bundled`]), an `.itermcolors` file ([`itermcolors`]), or the terminal's own (the default,
+//! "terminal"). The roles map onto the scheme this way:
+//!
+//! - meaning comes from the 8 normal ANSI colours only, since some schemes turn the bright ones into
+//!   greys: ok green, warning yellow, error red, keys red, the selected row on blue;
+//! - one accent per kind of data: host green, bitcoin yellow, chain blue, network magenta,
+//!   mempool cyan, events red; networks have their own colours;
+//! - gradients run through ANSI colours: usage green → yellow → red, fee rates cyan → green →
+//!   yellow → red → magenta on a logarithmic scale, download blue → cyan → green, upload
+//!   magenta → red → yellow, the mempool's history cyan → blue → magenta;
+//! - faint (empty meter cells, separators) is ANSI 8, unless that is too close to the background or
+//!   stands out more than the text, as in Solarized; then it is halfway between text and background.
+//!
+//! Every colour is converted once, here, to what the terminal shows:
+//!
+//! - the "terminal" theme gives named ANSI colours, so it follows whatever scheme the terminal has,
+//!   and doesn't paint the background. Its gradients are interpolated from the terminal's real
+//!   palette when the query got it, and step through the ANSI colours otherwise;
+//! - another theme gives its exact colours, at truecolor or as the nearest of the 256, and paints its
+//!   background. At 16 colours only the terminal's own colours can be shown, so it becomes the
+//!   "terminal" theme;
+//! - with no colour, every role is the terminal's default.
+//!
+//! Panels take every colour from here; a test checks that no other code under `src/ui` names one.
+
+pub mod bundled;
+pub mod itermcolors;
+pub mod load;
+
+use ratatui::style::{Modifier, Style};
+
+use super::term::Depth;
+use super::term::color::{self, Rgb, TermColor};
+use super::term::palette::Palette;
+
+/// A colour scheme: the 16 ANSI colours, foreground and background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scheme {
+    /// ANSI colours 0–15.
+    pub ansi: [Rgb; 16],
+    /// The default foreground.
+    pub foreground: Rgb,
+    /// The default background.
+    pub background: Rgb,
+}
+
+/// Where a theme's colours come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The terminal's own colours: the default theme, "terminal".
+    Terminal,
+    /// A bundled scheme or a file.
+    Scheme {
+        /// The theme's name: a bundled theme's, or the file's name without `.itermcolors`.
+        name: String,
+        /// Its colours.
+        scheme: Scheme,
+    },
+}
+
+impl Source {
+    /// The theme's name, as given by its source; may hold anything a file name can.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Scheme { name, .. } => name,
+        }
+    }
+}
+
+/// A colour of the scheme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// ANSI colour 0–15.
+    Ansi(u8),
+    /// The default foreground.
+    Foreground,
+    /// The default background.
+    Background,
+}
+
+/// ANSI black.
+const BLACK: Slot = Slot::Ansi(0);
+/// ANSI red.
+const RED: Slot = Slot::Ansi(1);
+/// ANSI green.
+const GREEN: Slot = Slot::Ansi(2);
+/// ANSI yellow.
+const YELLOW: Slot = Slot::Ansi(3);
+/// ANSI blue.
+const BLUE: Slot = Slot::Ansi(4);
+/// ANSI magenta.
+const MAGENTA: Slot = Slot::Ansi(5);
+/// ANSI cyan.
+const CYAN: Slot = Slot::Ansi(6);
+/// ANSI bright black, a grey in most schemes.
+const BRIGHT_BLACK: Slot = Slot::Ansi(8);
+
+/// How far ANSI 8 must be from the background to serve as faint: a step of about 40 in each channel,
+/// as [`color::distance`] measures it.
+const FAINT_MIN_DISTANCE: u32 = 9 * 40 * 40;
+
+/// The panel accents, one per kind of data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Accents {
+    /// Host: CPU, memory, disk.
+    pub host: TermColor,
+    /// Bitcoin: price, subsidy, halving.
+    pub bitcoin: TermColor,
+    /// Chain, blocks, the node.
+    pub chain: TermColor,
+    /// Network and peers.
+    pub network: TermColor,
+    /// Mempool and fees.
+    pub mempool: TermColor,
+    /// Events and warnings.
+    pub events: TermColor,
+}
+
+/// The colour of each network in the peer and network tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Networks {
+    /// IPv4: plain text.
+    pub ipv4: TermColor,
+    /// IPv6.
+    pub ipv6: TermColor,
+    /// Tor.
+    pub onion: TermColor,
+    /// I2P.
+    pub i2p: TermColor,
+    /// CJDNS: plain text.
+    pub cjdns: TermColor,
+}
+
+/// A gradient, sampled at every percent from 0 to 100.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gradient {
+    /// The colour at each percent.
+    steps: [TermColor; 101],
+}
+
+impl Gradient {
+    /// The colour at `percent`; anything over 100 is 100.
+    pub fn at(&self, percent: u8) -> TermColor {
+        self.steps.get(usize::from(percent.min(100))).copied().unwrap_or(TermColor::Default)
+    }
+}
+
+/// Every colour the screens use, by role, converted for the terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Theme {
+    /// The theme's name, as its source gives it.
+    pub name: String,
+    /// The background: the terminal's default for the "terminal" theme.
+    pub background: TermColor,
+    /// Plain text and values.
+    pub text: TermColor,
+    /// Inactive things: empty meter cells, missing values, separators.
+    pub faint: TermColor,
+    /// Keys the user can press, drawn bold.
+    pub key: TermColor,
+    /// A good state.
+    pub good: TermColor,
+    /// A warning.
+    pub warning: TermColor,
+    /// An error.
+    pub error: TermColor,
+    /// The background of the selected row.
+    pub selection: TermColor,
+    /// The text of the selected row.
+    pub selection_text: TermColor,
+    /// The panel accents.
+    pub accent: Accents,
+    /// The network colours.
+    pub networks: Networks,
+    /// The download arrow and label.
+    pub download: TermColor,
+    /// The upload arrow and label.
+    pub upload: TermColor,
+    /// Miner names.
+    pub miner: TermColor,
+    /// Meters and CPU, from idle to full.
+    pub usage: Gradient,
+    /// The download history graph.
+    pub download_graph: Gradient,
+    /// The upload history graph.
+    pub upload_graph: Gradient,
+    /// The mempool's history graph.
+    pub mempool_graph: Gradient,
+    /// Fee rates; see [`Theme::fee_rate`].
+    pub fee: Gradient,
+}
+
+impl Theme {
+    /// The theme of `source` at `depth`, with what the palette query learnt in `palette`.
+    pub fn new(source: &Source, depth: Depth, palette: &Palette) -> Self {
+        let (follow, known) = match source {
+            Source::Scheme { scheme, .. } if depth != Depth::C16 => (false, Known::of(scheme)),
+            // At 16 colours the terminal can only show its own colours, whatever the theme.
+            Source::Scheme { .. } | Source::Terminal => (true, Known::from_palette(palette)),
+        };
+        let c = Colors { depth, follow, known };
+        Self {
+            name: source.name().to_owned(),
+            background: c.slot(Slot::Background),
+            text: c.slot(Slot::Foreground),
+            faint: c.faint(),
+            key: c.slot(RED),
+            good: c.slot(GREEN),
+            warning: c.slot(YELLOW),
+            error: c.slot(RED),
+            selection: c.slot(BLUE),
+            selection_text: c.slot(BLACK),
+            accent: Accents {
+                host: c.slot(GREEN),
+                bitcoin: c.slot(YELLOW),
+                chain: c.slot(BLUE),
+                network: c.slot(MAGENTA),
+                mempool: c.slot(CYAN),
+                events: c.slot(RED),
+            },
+            networks: Networks {
+                ipv4: c.slot(Slot::Foreground),
+                ipv6: c.slot(BLUE),
+                onion: c.slot(MAGENTA),
+                i2p: c.slot(CYAN),
+                cjdns: c.slot(Slot::Foreground),
+            },
+            download: c.slot(CYAN),
+            upload: c.slot(MAGENTA),
+            miner: c.slot(BLUE),
+            usage: c.gradient(&[GREEN, YELLOW, RED]),
+            download_graph: c.gradient(&[BLUE, CYAN, GREEN]),
+            upload_graph: c.gradient(&[MAGENTA, RED, YELLOW]),
+            mempool_graph: c.gradient(&[CYAN, BLUE, MAGENTA]),
+            fee: c.gradient(&[CYAN, GREEN, YELLOW, RED, MAGENTA]),
+        }
+    }
+
+    /// The colour of a fee rate in sat/vB: logarithmic from 1 to 100 sat/vB, so 1–10 sat/vB,
+    /// where most transactions are, takes half the scale.
+    pub fn fee_rate(&self, sat_per_vbyte: f64) -> TermColor {
+        if sat_per_vbyte.is_nan() || sat_per_vbyte <= 1.0 {
+            return self.fee.at(0);
+        }
+        let position = (sat_per_vbyte.ln() / 100_f64.ln()).clamp(0.0, 1.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 0–1 and scaled, so it is a whole number from 0 to 100"
+        )]
+        let percent = (position * 100.0).round() as u8;
+        self.fee.at(percent)
+    }
+}
+
+/// The text styles of the design, from a theme's colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Styles {
+    /// Plain text on the theme's background: the base every screen is drawn on.
+    pub base: Style,
+    /// Labels, dimmed.
+    pub label: Style,
+    /// The most important value, bold.
+    pub strong: Style,
+    /// Inactive things: separators, empty cells, missing values.
+    pub faint: Style,
+    /// Keys the user can press: bold, in the key colour.
+    pub key: Style,
+    /// A good state.
+    pub good: Style,
+    /// A warning.
+    pub warning: Style,
+    /// An error.
+    pub error: Style,
+    /// The selected row: on the selection colour, bold.
+    pub selected: Style,
+}
+
+impl Theme {
+    /// The text styles for this theme.
+    pub fn styles(&self) -> Styles {
+        let fg = |color: TermColor| Style::new().fg(color.into());
+        Styles {
+            base: Style::new().fg(self.text.into()).bg(self.background.into()),
+            label: fg(self.text).add_modifier(Modifier::DIM),
+            strong: fg(self.text).add_modifier(Modifier::BOLD),
+            faint: fg(self.faint),
+            key: fg(self.key).add_modifier(Modifier::BOLD),
+            good: fg(self.good),
+            warning: fg(self.warning),
+            error: fg(self.error),
+            selected: Style::new()
+                .fg(self.selection_text.into())
+                .bg(self.selection.into())
+                .add_modifier(Modifier::BOLD),
+        }
+    }
+}
+
+/// The scheme's colours as far as they are known.
+#[derive(Clone, Copy, Debug)]
+struct Known {
+    /// ANSI 0–15.
+    ansi: [Option<Rgb>; 16],
+    /// The foreground.
+    foreground: Option<Rgb>,
+    /// The background.
+    background: Option<Rgb>,
+}
+
+impl Known {
+    /// Everything, from a scheme.
+    fn of(scheme: &Scheme) -> Self {
+        Self { ansi: scheme.ansi.map(Some), foreground: Some(scheme.foreground), background: Some(scheme.background) }
+    }
+
+    /// What the palette query got back.
+    fn from_palette(palette: &Palette) -> Self {
+        Self { ansi: palette.ansi, foreground: palette.foreground, background: palette.background }
+    }
+
+    /// The colour of `slot`, if known.
+    fn get(&self, slot: Slot) -> Option<Rgb> {
+        match slot {
+            Slot::Ansi(i) => self.ansi.get(usize::from(i)).copied().flatten(),
+            Slot::Foreground => self.foreground,
+            Slot::Background => self.background,
+        }
+    }
+
+    /// The 16 ANSI colours, xterm's standing in for unknown ones.
+    fn ansi_or_xterm(&self) -> [Rgb; 16] {
+        std::array::from_fn(|i| {
+            self.ansi.get(i).copied().flatten().or_else(|| color::XTERM_16.get(i).copied()).unwrap_or(Rgb(0, 0, 0))
+        })
+    }
+}
+
+/// Turns slots and computed colours into what the terminal shows.
+struct Colors {
+    /// The terminal's colour depth.
+    depth: Depth,
+    /// Whether roles use the terminal's named colours rather than the scheme's exact ones.
+    follow: bool,
+    /// The scheme's colours, as far as they are known.
+    known: Known,
+}
+
+impl Colors {
+    /// A colour of the scheme.
+    fn slot(&self, slot: Slot) -> TermColor {
+        if self.depth == Depth::None {
+            return TermColor::Default;
+        }
+        match (self.follow, slot, self.known.get(slot)) {
+            (true, Slot::Ansi(i), _) => TermColor::Ansi(i),
+            (true, Slot::Foreground | Slot::Background, _) | (false, _, None) => TermColor::Default,
+            (false, _, Some(rgb)) => self.rgb(rgb),
+        }
+    }
+
+    /// A computed colour, such as a step of a gradient.
+    fn rgb(&self, rgb: Rgb) -> TermColor {
+        color::convert(rgb, self.depth, &self.known.ansi_or_xterm())
+    }
+
+    /// The faint colour: ANSI 8, unless it is too close to the background or stands out more than
+    /// the text does; then halfway between text and background.
+    fn faint(&self) -> TermColor {
+        let known = &self.known;
+        if let (Some(grey), Some(fg), Some(bg)) =
+            (known.get(BRIGHT_BLACK), known.get(Slot::Foreground), known.get(Slot::Background))
+        {
+            let to_bg = color::distance(grey, bg);
+            if to_bg < FAINT_MIN_DISTANCE || to_bg > color::distance(fg, bg) {
+                return if self.depth == Depth::None { TermColor::Default } else { self.rgb(mix(fg, bg, 1, 2)) };
+            }
+        }
+        self.slot(BRIGHT_BLACK)
+    }
+
+    /// A gradient through `stops`, evenly spaced: interpolated when every stop's colour is known and
+    /// the terminal shows more than 16 colours, stepping from stop to stop otherwise.
+    fn gradient(&self, stops: &[Slot]) -> Gradient {
+        let rgbs: Option<Vec<Rgb>> = stops.iter().map(|&slot| self.known.get(slot)).collect();
+        let segments = stops.len().saturating_sub(1).max(1);
+        let smooth = matches!(self.depth, Depth::Truecolor | Depth::C256);
+        let steps = std::array::from_fn(|percent| match &rgbs {
+            Some(rgbs) if smooth => {
+                let position = percent * segments;
+                let segment = (position / 100).min(segments - 1);
+                let within = position - segment * 100;
+                let from = rgbs.get(segment).copied().unwrap_or(Rgb(0, 0, 0));
+                let to = rgbs.get(segment + 1).copied().unwrap_or(from);
+                self.rgb(mix(from, to, within, 100))
+            }
+            _ => {
+                let nearest = (percent * segments + 50) / 100;
+                stops.get(nearest).map_or(TermColor::Default, |&slot| self.slot(slot))
+            }
+        });
+        Gradient { steps }
+    }
+}
+
+/// `a` moved `part / whole` of the way towards `b`.
+fn mix(a: Rgb, b: Rgb, part: usize, whole: usize) -> Rgb {
+    let whole = whole.max(1);
+    let part = part.min(whole);
+    let channel = |x: u8, y: u8| {
+        let value = (usize::from(x) * (whole - part) + usize::from(y) * part + whole / 2) / whole;
+        u8::try_from(value).unwrap_or(u8::MAX)
+    };
+    Rgb(channel(a.0, b.0), channel(a.1, b.1), channel(a.2, b.2))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// A bundled scheme by name.
+    fn scheme(name: &str) -> Source {
+        let theme = bundled::find(name).unwrap();
+        Source::Scheme { name: theme.name.to_owned(), scheme: theme.scheme }
+    }
+
+    /// A palette that reported all of `scheme`.
+    fn palette_of(scheme: &Scheme) -> Palette {
+        Palette {
+            ansi: scheme.ansi.map(Some),
+            foreground: Some(scheme.foreground),
+            background: Some(scheme.background),
+        }
+    }
+
+    /// The terminal theme with no palette: named colours, gradients stepping through them.
+    #[test]
+    fn terminal_without_palette() {
+        let theme = Theme::new(&Source::Terminal, Depth::Truecolor, &Palette::default());
+        assert_eq!(theme.name, "terminal");
+        assert_eq!((theme.background, theme.text), (TermColor::Default, TermColor::Default));
+        assert_eq!(theme.good, TermColor::Ansi(2));
+        assert_eq!(theme.faint, TermColor::Ansi(8));
+        assert_eq!((theme.selection, theme.selection_text), (TermColor::Ansi(4), TermColor::Ansi(0)));
+        assert_eq!(theme.accent.mempool, TermColor::Ansi(6));
+        assert_eq!(theme.usage.at(0), TermColor::Ansi(2));
+        assert_eq!(theme.usage.at(24), TermColor::Ansi(2));
+        assert_eq!(theme.usage.at(50), TermColor::Ansi(3));
+        assert_eq!(theme.usage.at(100), TermColor::Ansi(1));
+        assert_eq!(theme.fee.at(0), TermColor::Ansi(6));
+        assert_eq!(theme.fee.at(100), TermColor::Ansi(5));
+    }
+
+    /// The terminal theme with the palette: still named colours for roles, smooth gradients.
+    #[test]
+    fn terminal_with_palette() {
+        let frappe = bundled::find("catppuccin-frappe").unwrap().scheme;
+        let theme = Theme::new(&Source::Terminal, Depth::Truecolor, &palette_of(&frappe));
+        assert_eq!(theme.good, TermColor::Ansi(2));
+        assert_eq!(theme.background, TermColor::Default);
+        assert_eq!(theme.usage.at(0), TermColor::Rgb(frappe.ansi[2]));
+        assert_eq!(theme.usage.at(50), TermColor::Rgb(frappe.ansi[3]));
+        assert_eq!(theme.usage.at(100), TermColor::Rgb(frappe.ansi[1]));
+        let between = theme.usage.at(25);
+        assert!(between != TermColor::Rgb(frappe.ansi[2]) && matches!(between, TermColor::Rgb(_)));
+        // At 256 colours the gradient is still smooth, from the 256-colour palette.
+        let theme = Theme::new(&Source::Terminal, Depth::C256, &palette_of(&frappe));
+        assert!(matches!(theme.usage.at(25), TermColor::Indexed(_)));
+    }
+
+    /// A scheme's own colours at truecolor and 256; the terminal's at 16; nothing at none.
+    #[test]
+    fn scheme_at_each_depth() {
+        let latte = bundled::find("catppuccin-latte").unwrap().scheme;
+        let source = scheme("catppuccin-latte");
+        let theme = Theme::new(&source, Depth::Truecolor, &Palette::default());
+        assert_eq!(theme.name, "catppuccin-latte");
+        assert_eq!(theme.background, TermColor::Rgb(latte.background));
+        assert_eq!(theme.good, TermColor::Rgb(latte.ansi[2]));
+        assert_eq!(theme.fee.at(0), TermColor::Rgb(latte.ansi[6]));
+        let theme = Theme::new(&source, Depth::C256, &Palette::default());
+        assert_eq!(theme.good, TermColor::Indexed(color::nearest_256(latte.ansi[2])));
+        let theme = Theme::new(&source, Depth::C16, &Palette::default());
+        assert_eq!(
+            theme,
+            Theme { name: "catppuccin-latte".into(), ..Theme::new(&Source::Terminal, Depth::C16, &Palette::default()) }
+        );
+        let theme = Theme::new(&source, Depth::None, &Palette::default());
+        assert_eq!(
+            (theme.good, theme.usage.at(50), theme.faint),
+            (TermColor::Default, TermColor::Default, TermColor::Default)
+        );
+    }
+
+    /// No colour of any theme at any depth below truecolor is an RGB colour.
+    #[test]
+    fn no_rgb_below_truecolor() {
+        let mut sources = vec![Source::Terminal];
+        sources.extend(bundled::THEMES.iter().map(|t| scheme(t.name)));
+        for source in &sources {
+            for depth in [Depth::C256, Depth::C16, Depth::None] {
+                for palette in [Palette::default(), palette_of(&bundled::THEMES[2].scheme)] {
+                    let theme = Theme::new(source, depth, &palette);
+                    let text = format!("{theme:?}");
+                    assert!(!text.contains("Rgb("), "{} at {depth}: {text}", source.name());
+                }
+            }
+        }
+    }
+
+    /// Faint is ANSI 8 where that works, and computed where it would vanish or shout (Solarized).
+    #[test]
+    fn faint() {
+        let frappe = bundled::find("catppuccin-frappe").unwrap().scheme;
+        let theme = Theme::new(&scheme("catppuccin-frappe"), Depth::Truecolor, &Palette::default());
+        assert_eq!(theme.faint, TermColor::Rgb(frappe.ansi[8]));
+        for name in ["solarized-dark", "solarized-light"] {
+            let s = bundled::find(name).unwrap().scheme;
+            let theme = Theme::new(&scheme(name), Depth::Truecolor, &Palette::default());
+            assert_eq!(theme.faint, TermColor::Rgb(mix(s.foreground, s.background, 1, 2)), "{name}");
+            // The terminal theme in a Solarized terminal at 16 colours picks the nearest ANSI colour.
+            let theme = Theme::new(&Source::Terminal, Depth::C16, &palette_of(&s));
+            assert!(matches!(theme.faint, TermColor::Ansi(i) if i != 8), "{name}: {:?}", theme.faint);
+        }
+    }
+
+    /// The fee scale is logarithmic: 10 sat/vB is halfway.
+    #[test]
+    fn fee_rates() {
+        let theme = Theme::new(&scheme("catppuccin-mocha"), Depth::Truecolor, &Palette::default());
+        assert_eq!(theme.fee_rate(0.5), theme.fee.at(0));
+        assert_eq!(theme.fee_rate(f64::NAN), theme.fee.at(0));
+        assert_eq!(theme.fee_rate(10.0), theme.fee.at(50));
+        assert_eq!(theme.fee_rate(100.0), theme.fee.at(100));
+        assert_eq!(theme.fee_rate(5000.0), theme.fee.at(100));
+        assert_eq!(theme.fee.at(250), theme.fee.at(100));
+    }
+
+    /// Styles carry the roles' colours and the design's emphasis.
+    #[test]
+    fn styles() {
+        use ratatui::style::Color;
+        let styles = Theme::new(&Source::Terminal, Depth::Truecolor, &Palette::default()).styles();
+        assert_eq!(styles.key, Style::new().fg(Color::Red).add_modifier(Modifier::BOLD));
+        assert_eq!(styles.selected.bg, Some(Color::Blue));
+        assert_eq!(styles.base, Style::new().fg(Color::Reset).bg(Color::Reset));
+        assert!(styles.label.add_modifier.contains(Modifier::DIM));
+    }
+
+    /// Mixing is exact at the ends and rounds in between.
+    #[test]
+    fn mixing() {
+        let (a, b) = (Rgb(0, 100, 255), Rgb(255, 0, 0));
+        assert_eq!(mix(a, b, 0, 100), a);
+        assert_eq!(mix(a, b, 100, 100), b);
+        assert_eq!(mix(a, b, 1, 2), Rgb(128, 50, 128));
+    }
+
+    /// No code under `src/ui` other than the theme and the terminal names a colour, so panels
+    /// can only take theirs from the theme.
+    #[test]
+    fn panels_take_colours_only_from_the_theme() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let allowed = [root.join("theme"), root.join("term")];
+        let mut pending = vec![root];
+        let mut checked = 0;
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if allowed.contains(&path) {
+                    continue;
+                }
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = crate::io::read_file_to_string(&path, 1 << 20).unwrap();
+                    // Tests may name colours, to check what the code draws.
+                    let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+                    for needle in ["TermColor::", "Rgb(", "Color::", "color::convert", "\\x1b[", "\\u{1b}["] {
+                        assert!(!code.contains(needle), "{} names a colour: {needle}", path.display());
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 2);
+    }
+}
