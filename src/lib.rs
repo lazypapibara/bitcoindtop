@@ -1,4 +1,4 @@
-//! bitcoindtop: a btop-style terminal dashboard for a Bitcoin Core node.
+//! bitcoindtop: a TUI dashboard for a Bitcoin Core node.
 //!
 //! Everything testable lives in this library; the binary (`src/main.rs`) only reads the command line,
 //! starts the program and turns the outcome into an exit code.

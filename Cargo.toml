@@ -4,15 +4,13 @@ version = "0.7.0"
 edition = "2024"
 # The minimum Rust version; the weekly workflow builds with it.
 rust-version = "1.99"
-description = "A btop-style terminal dashboard for a Bitcoin Core node"
+description = "A TUI dashboard for a Bitcoin Core node"
 license = "MIT"
 repository = "https://github.com/lazypapibara/bitcoindtop"
 readme = "README.md"
 keywords = ["bitcoin", "bitcoind", "tui", "dashboard", "monitoring"]
 categories = ["command-line-utilities"]
-# Off until the first release to crates.io.
-publish = false
-# Only what the binary needs: the original's code, the documents and the tools stay out of the package.
+# Only what the binary needs: the tests, the tools and the other documents stay out of the package.
 # `CREDITS` is compiled in: `--credits` prints it.
 include = ["/src", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/CREDITS", "/README.md", "/bitcoindtop.1"]
 
