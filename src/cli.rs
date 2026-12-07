@@ -370,7 +370,7 @@ pub fn help() -> String {
     format!(
         "\
 bitcoindtop {VERSION}
-A btop-style terminal dashboard for a Bitcoin Core node.
+A TUI dashboard for a Bitcoin Core node.
 
 Usage: bitcoindtop [OPTIONS]
 

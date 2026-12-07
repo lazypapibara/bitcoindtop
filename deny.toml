@@ -69,7 +69,7 @@ bypass = [
   # target's pointer width; serde_core also writes one generated module into OUT_DIR. Nothing else.
   # Reviewed for serde_core 1.0.229, serde_json 1.0.154 and zmij 1.0.23.
   { crate = "serde_core", build-script = "7bc6b1eec8913ff4cd8e4b9b92cd04a82a4f38beb30a0b73a64c1e6e49f07b5f" }, # compiler feature probes and one generated module
-  { crate = "serde_json", build-script = "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881" }, # sets cfg flags from the target's pointer width
+  { crate = "serde_json", build-script = "e87cf487b7637484c9740ff4c90be56e82dd72acadb10c8dd7d6b54e9f371c80" }, # sets cfg flags from the target's pointer width; writes a version-named private module to OUT_DIR
   { crate = "zmij", build-script = "ad320bc635887879bdbbf1b9322da4a157ec2c5a4243bd7c2cf9b6884a3b2a41" }, # compiler version probe
   # serde with `derive` and the proc-macro crates it builds with, which run only at compile time and
   # never reach the binary. Their build scripts probe the compiler's version and features; serde's

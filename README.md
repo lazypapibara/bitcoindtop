@@ -2,7 +2,7 @@
 
 A terminal dashboard for a Bitcoin Core node, in the spirit of btop: dedicated screens for peers, mempool, blocks and node health, graphs that adapt to the window, your terminal's own colours, and no network connection except to your node and through Tor.
 
-> **Status: pre-release.** The first release, 0.7.0, is in preparation; until it is out, build from source.
+> **Status:** 0.x releases. Options and configuration keys may still change from one minor version to the next.
 
 ![The overview: host, node, mempool, networks, traffic and recent events](assets/overview.svg)
 
@@ -51,6 +51,8 @@ install -D -m 0644 "bitcoindtop-$v-$arch-unknown-linux-musl/bitcoindtop.1" ~/.lo
 Then `man bitcoindtop` opens the manual page. For every user of the node, install the binary in `/usr/local/bin` and the page in `/usr/local/share/man/man1` instead.
 
 The archive also holds the licence notices of what the binary contains. With the [GitHub CLI](https://cli.github.com), `gh attestation verify <archive> --repo lazypapibara/bitcoindtop` checks that GitHub Actions built it from this repository.
+
+With Rust 1.99 or later, `cargo install --locked bitcoindtop` builds it from [crates.io](https://crates.io/crates/bitcoindtop) instead; the manual page then comes from the release archive or the repository.
 
 ## Building
 

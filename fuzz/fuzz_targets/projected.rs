@@ -25,14 +25,19 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     // The projection worked out once holds what the blocks and bands give when worked out
-    // directly; fees may differ in their last bits, summed in another order.
+    // directly; fees may differ in their last bits, summed in another order. Among subnormal
+    // numbers one step is a large fraction of the value, so a difference that small passes too.
     let projection = projected::Projection::of(&diagram);
     for count in 1..=projected::SERIES {
         let (kept, direct) = (projection.first(count), projected::blocks(&diagram, count));
         assert_eq!(kept.len(), direct.len());
         for (a, b) in kept.iter().zip(&direct) {
-            let close =
-                |x: f64, y: f64| x == y || (x - y).abs() <= 1e-12 * x.abs().max(y.abs()) || (x.is_nan() && y.is_nan());
+            let close = |x: f64, y: f64| {
+                x == y
+                    || (x - y).abs() <= 1e-12 * x.abs().max(y.abs())
+                    || (x - y).abs() <= 1e-300
+                    || (x.is_nan() && y.is_nan())
+            };
             assert!(close(a.fees, b.fees), "{a:?} {b:?}");
             assert_eq!((a.weight, a.blocks), (b.weight, b.blocks));
             assert!(
