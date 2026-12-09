@@ -1,0 +1,63 @@
+name: crates.io
+
+# Publishes the crate to crates.io when a maintainer publishes a GitHub release, with a short-lived
+# token from crates.io's trusted publishing: no token is stored in the repository or its secrets.
+# It runs on the release being published rather than on the tag push because a version on
+# crates.io can't be replaced or deleted, only yanked, so it follows the release that was reviewed
+# as a draft. Prereleases stay off crates.io.
+# The job runs in the `release` environment, so it waits for a maintainer's approval as well, and it
+# publishes only a tag that matches the version in Cargo.toml and points at a commit on `main`.
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Pinned like in CI, bumped by hand.
+  RUST_TOOLCHAIN: "1.99.1"
+
+jobs:
+  publish:
+    name: Publish to crates.io
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # exchanged for the crates.io token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tag matches Cargo.toml and is on main
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          # fetch-depth 0 already brought origin/main; no fetch is needed, and none could authenticate.
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tag $TAG points at a commit that isn't on main"
+            exit 1
+          fi
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      # cargo builds the packaged crate on its own before uploading it, so a package that doesn't
+      # build never reaches crates.io. The token is revoked when the job ends.
+      - run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
