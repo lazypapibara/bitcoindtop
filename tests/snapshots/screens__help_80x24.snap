@@ -23,6 +23,6 @@ expression: "render(&app(Screen::Mempool, true), 80, 24)"
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│ bitcoindtop 0.7.0 · © 2026 lazypapibara · MIT License                        │
+│ bitcoindtop 0.7.1 · © 2026 lazypapibara · MIT License                        │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

@@ -1,6 +1,6 @@
 [package]
 name = "bitcoindtop"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 # The minimum Rust version; the weekly workflow builds with it.
 rust-version = "1.99"
