@@ -1,7 +1,8 @@
 name: Weekly
 
 # Checks that don't depend on a change to the code, run once a week and by hand:
-# new security advisories against the dependencies, the minimum Rust version, the long-running tests
+# new security advisories and yanked crates in the dependencies, of `main` and of the latest
+# release, the minimum Rust version, the long-running tests
 # (`#[ignore]`d in normal runs, such as the 24-hour soak test) and fuzzing of every parser,
 # each target in a job of its own; run by hand, `fuzz_seconds` sets how long each target runs.
 
@@ -34,6 +35,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The tags, to find the latest release.
+          fetch-depth: 0
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Cache the cargo-deny and cargo-audit binaries
@@ -51,6 +54,16 @@ jobs:
       - run: cargo audit --deny warnings
       # The fuzz targets have a lockfile of their own.
       - run: cargo audit --deny warnings --file fuzz/Cargo.lock
+      # `cargo install --locked` builds a release with the lockfile it was published with, and warns
+      # when a crate in it has been yanked since; only a new release fixes that, so this says when
+      # one is due. It runs whatever the checks of `main` found.
+      - name: The latest release's lockfile
+        if: ${{ !cancelled() }}
+        run: |
+          tag=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
+          echo "Checking the lockfile of $tag"
+          git show "$tag:Cargo.lock" > "$RUNNER_TEMP/release.lock"
+          cargo audit --deny warnings --file "$RUNNER_TEMP/release.lock"
 
   # The minimum Rust version only changes when Cargo.toml does, so once a week is enough.
   msrv:
