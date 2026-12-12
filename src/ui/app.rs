@@ -331,6 +331,8 @@ impl App {
                 return Some(Action::Redraw);
             }
             KeyCode::Enter if row.is_some() && !self.peers_beside.get() => {
+                // Held by id, so the detail stays on this peer when a new ping moves its row.
+                self.peers.selected = row.and_then(|r| ids.get(r)).copied();
                 self.peers.detail = true;
                 return Some(Action::Redraw);
             }
@@ -680,6 +682,29 @@ mod tests {
         let mut overview = Overview::default();
         std::sync::Arc::make_mut(&mut overview.peer_list).update(peers, 0.0, 0);
         App { screen: Screen::Peers, overview: Some(Box::new(overview)), ..App::default() }
+    }
+
+    /// The detail opened with Enter alone, before any other key, keeps its peer when a new ping
+    /// moves that peer to the bottom of the table.
+    #[test]
+    fn enter_holds_the_peer() {
+        let mut app = with_peers();
+        let shown = |app: &App| {
+            let sorted = app.sorted_peers();
+            app.selected_row(&sorted).and_then(|r| sorted.get(r).map(|p| p.id))
+        };
+        app.key(press(KeyCode::Enter));
+        assert!(app.peers.detail);
+        let opened = shown(&app).unwrap();
+        let mut overview = app.overview.take().unwrap();
+        let mut peers = overview.peer_list.peers().to_vec();
+        for peer in peers.iter_mut().filter(|p| p.id == opened) {
+            peer.pingtime = Some(f64::MAX);
+        }
+        std::sync::Arc::make_mut(&mut overview.peer_list).update(peers, 4.0, 4);
+        app.overview = Some(overview);
+        assert_eq!(app.sorted_peers().last().map(|p| p.id), Some(opened));
+        assert_eq!(shown(&app), Some(opened));
     }
 
     /// The selection moves within the table and follows its peer when the sort changes; Enter
