@@ -56,11 +56,12 @@ jobs:
       - run: cargo audit --deny warnings --file fuzz/Cargo.lock
       # `cargo install --locked` builds a release with the lockfile it was published with, and warns
       # when a crate in it has been yanked since; only a new release fixes that, so this says when
-      # one is due. It runs whatever the checks of `main` found.
+      # one is due. Pre-releases are left out, since `cargo install` takes the latest stable one. It
+      # runs whatever the checks of `main` found.
       - name: The latest release's lockfile
         if: ${{ !cancelled() }}
         run: |
-          tag=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
+          tag=$(git describe --tags --abbrev=0 --match 'v*' --exclude 'v*-*' HEAD)
           echo "Checking the lockfile of $tag"
           git show "$tag:Cargo.lock" > "$RUNNER_TEMP/release.lock"
           cargo audit --deny warnings --file "$RUNNER_TEMP/release.lock"
