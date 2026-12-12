@@ -6,7 +6,7 @@ expression: "render(&app(screen, false), 80, 24)"
 │ Waiting for the node…                                                        │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-╭─┐Connected┌───────────────────────────────────┐s sort: age ↓ · Enter detail┌─╮
+╭─┐Connected┌──────────────────────────────────┐s sort: ping ↑ · Enter detail┌─╮
 │                                                                              │
 │                                                                              │
 │                                                                              │

@@ -39,7 +39,7 @@ Highlights:
 Each [release](https://github.com/lazypapibara/bitcoindtop/releases) has a static binary for `x86_64` and one for `aarch64` (such as a Raspberry Pi on a 64-bit system), with nothing else to install. On the node, with the release's version and the node's architecture:
 
 ```sh
-v=0.7.0 arch=aarch64
+v=0.7.1 arch=aarch64
 base=https://github.com/lazypapibara/bitcoindtop/releases/download/v$v
 curl -LO "$base/bitcoindtop-$v-$arch-unknown-linux-musl.tar.gz" -LO "$base/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS

@@ -251,13 +251,13 @@ impl PeerList {
 /// How the Peers screen's table is sorted; `s` steps through them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sort {
-    /// Longest connected first.
+    /// By ping, fastest first; peers not pinged yet last.
     #[default]
+    Ping,
+    /// Longest connected first.
     Age,
     /// By the node's id, lowest first.
     Id,
-    /// By ping, fastest first; peers not pinged yet last.
-    Ping,
     /// Most bytes received first.
     Received,
     /// Most bytes sent first.
@@ -270,21 +270,21 @@ impl Sort {
     /// The next sort, wrapping around.
     pub fn next(self) -> Self {
         match self {
+            Self::Ping => Self::Age,
             Self::Age => Self::Id,
-            Self::Id => Self::Ping,
-            Self::Ping => Self::Received,
+            Self::Id => Self::Received,
             Self::Received => Self::Sent,
             Self::Sent => Self::Kind,
-            Self::Kind => Self::Age,
+            Self::Kind => Self::Ping,
         }
     }
 
     /// Its name in the table's border, with its direction.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Ping => "ping ↑",
             Self::Age => "age ↓",
             Self::Id => "id ↑",
-            Self::Ping => "ping ↑",
             Self::Received => "received ↓",
             Self::Sent => "sent ↓",
             Self::Kind => "type",
@@ -576,7 +576,7 @@ mod tests {
         for _ in 0..6 {
             sort = sort.next();
         }
-        assert_eq!(sort, Sort::Age);
+        assert_eq!(sort, Sort::Ping);
     }
 
     /// Hosts lose their ports, inbound Tor and I2P peers show as such, hidden addresses show

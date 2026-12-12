@@ -6,23 +6,23 @@ expression: end
 │ 16 peers · out 10 (8 full, 2 block) · in 6 · v2 8/16 · median ping 250 ms    │
 │ IPv4 10 · onion 5 · IPv6 1 · I2P 0 · CJDNS 0 · banned 1                      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-╭─┐Every field┌──────────────────────┐s sort: age ↓ · ← → columns 33–34 of 34┌─╮
+╭─┐Every field┌─────────────────────┐s sort: ping ↑ · ← → columns 33–34 of 34┌─╮
 │     ID Services                               Local address                  │
-│     16 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
-│ ▶   15 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
-│     14 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
-│     13 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
-│     12 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
-│     11 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
 │     10 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50010                │
-│      9 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50009                │
-│      8 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50008                │
-│      7 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50007                │
-│      6 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50006                │
-│      5 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50005                │
-│      4 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50004                │
-│      3 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50003                │
+│ ▶    1 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50001                │
+│     11 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
 │      2 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50002                │
-│      1 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50001                │
+│     12 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
+│      3 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50003                │
+│     13 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
+│      4 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50004                │
+│     14 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
+│      5 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50005                │
+│     15 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
+│      6 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50006                │
+│     16 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
+│      7 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50007                │
+│      8 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50008                │
+│      9 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50009                │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

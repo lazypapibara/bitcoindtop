@@ -2,7 +2,9 @@
 //!
 //! The events come from the collector, found by comparing the node's reads and in its log, and from
 //! the UI itself (the price source), merged by time. The list's columns go in this order as the
-//! window narrows: the detail beside it, the date, then the source.
+//! window narrows: the detail beside it, the date, then the source. Without the date column, the
+//! lines still start with the month and day whenever any of them is from another day than today,
+//! so events of different days can be told apart.
 //!
 //! - `f` raises the least severity listed, `s` steps through the sources, `/` searches;
 //! - the selected event's detail stands beside the list in wide windows, following the selection;
@@ -233,13 +235,21 @@ fn header(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, beside: bool) {
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-/// One event as a line of the list, in the columns that fit `width` cells of a window of `class`.
-fn line(ctx: &Ctx<'_>, event: &Event, class: Width, width: usize) -> Vec<Span<'static>> {
+/// Whether any of `events` is from another day than `now`, in UTC: then lines without the date
+/// column start with the month and day, the same on every line so the columns stay aligned.
+fn dated<'a>(mut events: impl Iterator<Item = &'a Event>, now: u64) -> bool {
+    events.any(|event| !time::same_day(event.time, now))
+}
+
+/// One event as a line of the list, in the columns that fit `width` cells of a window of `class`;
+/// `dated` adds the month and day where the window has no room for the full date.
+fn line(ctx: &Ctx<'_>, event: &Event, class: Width, width: usize, dated: bool) -> Vec<Span<'static>> {
     let clock = time::clock(event.time);
+    let day = if dated { format!("{} ", time::month_day(event.time)) } else { String::new() };
     let (lead, gap) = match class {
         Width::Wide => (format!("{} {clock}  ", time::date(event.time)), "  "),
-        Width::Regular | Width::Narrow => (format!("{clock} "), " "),
-        Width::Compact => (format!("{} ", clock.get(..5).unwrap_or(&clock)), " "),
+        Width::Regular | Width::Narrow => (format!("{day}{clock} "), " "),
+        Width::Compact => (format!("{day}{} ", clock.get(..5).unwrap_or(&clock)), " "),
     };
     let mut used = lead.chars().count() + 1 + gap.chars().count();
     let mut spans = vec![Span::styled(lead, ctx.styles.label), mark(ctx, event.kind.severity()), v(gap)];
@@ -271,11 +281,13 @@ fn list(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, listed: &[Row<'_>], se
     let height = usize::from(inner.height);
     let width = usize::from(inner.width).saturating_sub(2);
     let offset = (selected.unwrap_or(0) + 1).saturating_sub(height);
+    // Decided on the whole list, not the rows in view, so the lines keep their form while scrolling.
+    let dated = dated(listed.iter().map(|row| row.event), ctx.now);
     let mut lines = Vec::new();
     for (i, row) in listed.iter().enumerate().skip(offset).take(height) {
         let mine = selected == Some(i);
         let mut spans = vec![if mine { Span::styled("▶ ", ctx.styles.key) } else { v("  ") }];
-        spans.extend(line(ctx, row.event, class, width));
+        spans.extend(line(ctx, row.event, class, width, dated));
         let line = Line::from(spans);
         lines.push(if mine { line.style(ctx.styles.selected) } else { line });
     }
@@ -377,11 +389,10 @@ pub(super) fn recent(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
         return;
     }
     let width = usize::from(inner.width);
-    let lines: Vec<Line<'static>> = listed
-        .iter()
-        .take(usize::from(inner.height))
-        .map(|row| Line::from(line(ctx, row.event, Width::Compact, width)))
-        .collect();
+    let shown = listed.get(..usize::from(inner.height)).unwrap_or(&listed);
+    let dated = dated(shown.iter().map(|row| row.event), ctx.now);
+    let lines: Vec<Line<'static>> =
+        shown.iter().map(|row| Line::from(line(ctx, row.event, Width::Compact, width, dated))).collect();
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
 }
@@ -457,5 +468,28 @@ mod tests {
         let shown = banner(&ctx(1_800_000_000 + 600), 80).map(|l| l.to_string());
         assert!(shown.is_some_and(|l| l.contains("Disk space is too low!") && l.contains("6 Events")));
         assert!(banner(&ctx(1_800_000_000 + BANNER_SECONDS + 1), 80).is_none());
+    }
+
+    /// Without the date column a line starts with the time alone while every event is from today,
+    /// and with the month and day too once one is from another day; the wide line keeps the date.
+    #[test]
+    fn lines_carry_the_day_when_days_differ() {
+        let app = app_with(vec![Kind::Synced { height: 5 }]);
+        let palette = crate::ui::term::palette::Palette::default();
+        let theme = Theme::new(&crate::ui::theme::Source::Terminal, crate::ui::term::Depth::C256, &palette);
+        let listed = rows(&app);
+        let shown = |now, class| {
+            let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now };
+            let dated = dated(listed.iter().map(|row| row.event), now);
+            Line::from(line(&ctx, listed[0].event, class, 80, dated)).to_string()
+        };
+        let today = 1_800_000_000 + 600;
+        let tomorrow = 1_800_000_000 + 24 * 3600;
+        assert!(shown(today, Width::Compact).starts_with("08:00 "));
+        assert!(shown(today, Width::Regular).starts_with("08:00:00 "));
+        assert!(shown(tomorrow, Width::Compact).starts_with("01-15 08:00 "));
+        assert!(shown(tomorrow, Width::Narrow).starts_with("01-15 08:00:00 "));
+        assert!(shown(today, Width::Wide).starts_with("2027-01-15 08:00:00 "));
+        assert!(shown(tomorrow, Width::Wide).starts_with("2027-01-15 08:00:00 "));
     }
 }

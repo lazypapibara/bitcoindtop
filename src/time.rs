@@ -79,6 +79,17 @@ pub fn date(seconds: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// The month and day of `seconds` since 1970 as `MM-DD`, in UTC.
+pub fn month_day(seconds: u64) -> String {
+    let (_, month, day) = civil_from_days(seconds / SECONDS_PER_DAY);
+    format!("{month:02}-{day:02}")
+}
+
+/// Whether two times, in seconds since 1970, fall on the same day in UTC.
+pub fn same_day(a: u64, b: u64) -> bool {
+    a / SECONDS_PER_DAY == b / SECONDS_PER_DAY
+}
+
 /// The time of day of `seconds` since 1970 as `HH:MM:SS`, in UTC.
 pub fn clock(seconds: u64) -> String {
     let in_day = seconds % SECONDS_PER_DAY;
@@ -109,6 +120,17 @@ mod tests {
         assert_eq!(clock(0), "00:00:00");
         assert_eq!(clock(86_399), "23:59:59");
         assert_eq!(clock(1_800_000_000), "08:00:00");
+    }
+
+    /// The month and day, and which times share a day: midnight UTC starts the next one.
+    #[test]
+    fn days() {
+        assert_eq!(month_day(0), "01-01");
+        assert_eq!(month_day(1_800_000_000), "01-15");
+        let midnight = 1_800_000_000 - 8 * 3600 + SECONDS_PER_DAY;
+        assert!(same_day(1_800_000_000, midnight - 1));
+        assert!(!same_day(1_800_000_000, midnight));
+        assert!(!same_day(midnight - 1, midnight));
     }
 
     /// Every day for 500 years follows the one before it: no gaps, no repeats.
