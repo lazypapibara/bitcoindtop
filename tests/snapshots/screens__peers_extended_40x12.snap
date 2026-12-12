@@ -7,10 +7,10 @@ expression: "render(&app, width, height)"
 ╰──────────────────────────────────────╯
 ╭─┐Every field┌───────────┐← → 1–2/34┌─╮
 │     ID Type  Net                     │
-│     16 in    onion                   │
-│ ▶   15 in    ipv4                    │
-│     14 in    ipv6                    │
-│     13 in    onion                   │
+│     10 block ipv4                    │
+│ ▶    1 full  ipv4                    │
+│     11 in    ipv4                    │
+│      2 full  ipv4                    │
 │     12 in    onion                   │
 ╰──────────────────────────────────────╯
   1  2Peers  3  4  5  6          ▲2 · ?

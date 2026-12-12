@@ -3,26 +3,26 @@ source: tests/screens.rs
 expression: "render(&app, width, height)"
 ---
 ╭─┐Peer detail┌─────────────────────────────────────────────────────┐Esc back┌─╮
-│ Peer 14 · inbound · IPv6 [2001:db8::14]:50014 · v2 (BIP324)                  │
-│ Client   Satoshi:29.1.0 · protocol 70016 · connected 17h 05m                 │
-│ Ping     250 ms (min 200 ms) · offset 0 s                                    │
+│ Peer 11 · inbound · IPv4 203.0.113.11:50011                                  │
+│ Client   Knots:20251010 · protocol 70016 · connected 14h 05m                 │
+│ Ping     100 ms (min 80 ms) · offset 0 s                                     │
 │ Synced   headers 900,000 · blocks 900,000 · in flight 0                      │
 │ Last     send 4s · recv 4s · block 10m · tx 33s                              │
 │ Relay    tx yes · addresses yes · fee filter 1.00 sat/vB                     │
 │ BIP152   hb to no · from no                                                  │
-│ Addr     1,400 processed · 0 limited                                         │
+│ Addr     1,100 processed · 0 limited                                         │
 │ Services NETWORK WITNESS NETWORK_LIMITED P2P_V2                              │
-│ Perms    none · ASN 64498                                                    │
+│ Perms    noban · ASN 64498                                                   │
 │                                                                              │
-│ Traffic  ↓ 440.9 MB  ↑ 1.0 GB                                                │
+│ Traffic  ↓ 145.3 MB  ↑ 872.0 MB                                              │
 │ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀ │
-│ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣤⣤⣤⣶⣶⣶⣶⣶⣶⣤⣤⣤⣄⣀⣀⡀⢀⣀⣀⣀⣤⣤⣤⣶⣶⣶⣶⣶⣶⣤⣤⣤⣄⣀⣀⡀ │
-│ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠿⠛⠋⠉⠛⠻⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠿⠛⠋ │
-│ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠙⠛⠿⢿⣿⠿⠟⠋⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠙⠛⠿⢿⣿⠿⠟⠋⠉⠀⠀⠀⠀⠀ │
+│ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠀⠀⠀⠀⠀⠀⣀⣀ │
+│ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⣿⣿⣿⣿⣿⣿⣿⡿⠿⠛⠉⠉⠛⠿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠿⠛⠉⠉⠛⠿⢿⣿ │
+│ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠿⣿⣿⠿⠟⠋⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠙⠻⠿⣿⣿⠿⠟⠋⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀ │
 │                                                                              │
 │ Bytes per message, received                                                  │
-│ block    ██████████████████████████████████████████████▍           358.6 MB  │
-│ inv      █████████▌                                                73.5 MB   │
-│ headers  █▏                                                        8.8 MB    │
+│ block    ██████████████████████████████████████████████▍           118.2 MB  │
+│ inv      █████████▌                                                24.2 MB   │
+│ headers  █▏                                                        2.9 MB    │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

@@ -157,7 +157,7 @@ fn peers_every_size() {
 }
 
 /// The selected peer's detail full screen, after moving down the table, beside the table in wide
-/// windows, and the table sorted by ping; with `--hide-addresses`, no address shows anywhere.
+/// windows, and the table sorted by age; with `--hide-addresses`, no address shows anywhere.
 #[test]
 fn peers_detail_sort_and_hidden() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -171,8 +171,7 @@ fn peers_detail_sort_and_hidden() {
     }
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('s'));
-    press(&mut app, KeyCode::Char('s'));
-    insta::assert_snapshot!("peers_by_ping_80x24", render(&app, 80, 24));
+    insta::assert_snapshot!("peers_by_age_80x24", render(&app, 80, 24));
     app.hide_addresses = true;
     let mut texts = vec![render(&app, 80, 24), render(&app, 160, 48)];
     press(&mut app, KeyCode::Enter);

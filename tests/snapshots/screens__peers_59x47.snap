@@ -5,24 +5,24 @@ expression: "render(&app, width, height)"
 ╭─┐Peers┌────────────────────────────────────┐x extended┌─╮
 │ 16 peers · out 10 · in 6 · v2 8 · median ping 250 ms    │
 ╰─────────────────────────────────────────────────────────╯
-╭─┐Connected┌─────────────────────────────┐s sort: age ↓┌─╮
+╭─┐Connected┌────────────────────────────┐s sort: ping ↑┌─╮
 │     ID Type   Net   Address      Client    Ping  Age    │
-│ ▶   16 in     onion (onion)      31.0.0     350  19h v2 │
-│     15 in     ipv4  203.0.113.15 20251010   300  18h    │
-│     14 in     ipv6  2001:db8::14 29.1.0     250  17h v2 │
-│     13 in     onion (onion)      30.2.0     200  16h    │
-│     12 in     onion (onion)      31.0.0     150  15h v2 │
-│     11 in     ipv4  203.0.113.11 20251010   100  14h    │
-│     10 block  ipv4  198.51…00.10 29.1.0      50  13h v2 │
-│      9 block  ipv4  198.51.100.9 30.2.0     500  12h    │
-│      8 full   onion peer08…onion 31.0.0     450  11h v2 │
-│      7 full   ipv4  198.51.100.7 20251010   400  10h    │
-│      6 full   ipv4  198.51.100.6 29.1.0     350   9h v2 │
-│      5 full   ipv4  198.51.100.5 30.2.0     300   8h    │
-│      4 full   onion peer04…onion 31.0.0     250   7h v2 │
-│      3 full   ipv4  198.51.100.3 20251010   200   6h    │
-│      2 full   ipv4  198.51.100.2 29.1.0     150   5h v2 │
+│ ▶   10 block  ipv4  198.51…00.10 29.1.0      50  13h v2 │
 │      1 full   ipv4  198.51.100.1 30.2.0     100   4h    │
+│     11 in     ipv4  203.0.113.11 20251010   100  14h    │
+│      2 full   ipv4  198.51.100.2 29.1.0     150   5h v2 │
+│     12 in     onion (onion)      31.0.0     150  15h v2 │
+│      3 full   ipv4  198.51.100.3 20251010   200   6h    │
+│     13 in     onion (onion)      30.2.0     200  16h    │
+│      4 full   onion peer04…onion 31.0.0     250   7h v2 │
+│     14 in     ipv6  2001:db8::14 29.1.0     250  17h v2 │
+│      5 full   ipv4  198.51.100.5 30.2.0     300   8h    │
+│     15 in     ipv4  203.0.113.15 20251010   300  18h    │
+│      6 full   ipv4  198.51.100.6 29.1.0     350   9h v2 │
+│     16 in     onion (onion)      31.0.0     350  19h v2 │
+│      7 full   ipv4  198.51.100.7 20251010   400  10h    │
+│      8 full   onion peer08…onion 31.0.0     450  11h v2 │
+│      9 block  ipv4  198.51.100.9 30.2.0     500  12h    │
 │                                                         │
 │                                                         │
 │                                                         │

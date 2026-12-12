@@ -689,7 +689,7 @@ mod tests {
         let mut app = with_peers();
         let ids = |app: &App| app.sorted_peers().iter().map(|p| p.id).collect::<Vec<u64>>();
         let selected = |app: &App| app.selected_row(&app.sorted_peers()).and_then(|r| ids(app).get(r).copied());
-        // Oldest first: the inbound peers, connected longest.
+        // Fastest ping first.
         assert_eq!(selected(&app), ids(&app).first().copied());
         assert_eq!(app.key(press(KeyCode::Up)), Action::None);
         app.key(press(KeyCode::Down));
@@ -697,7 +697,7 @@ mod tests {
         assert_eq!(app.peers.row, 2);
         let chosen = selected(&app);
         app.key(press(KeyCode::Char('s')));
-        assert_eq!(app.peers.sort, Sort::Id);
+        assert_eq!(app.peers.sort, Sort::Age);
         assert_eq!(selected(&app), chosen);
         app.key(press(KeyCode::End));
         assert_eq!(selected(&app), ids(&app).last().copied());

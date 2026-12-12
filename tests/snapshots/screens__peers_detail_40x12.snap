@@ -3,14 +3,14 @@ source: tests/screens.rs
 expression: "render(&app, width, height)"
 ---
 ╭─┐Peer detail┌─────────────┐Esc back┌─╮
-│ Peer 14 · inbound                    │
-│ IPv6 [2001:db8::14]:50014            │
-│ v2 (BIP324)                          │
-│ Client   Satoshi:29.1.0              │
+│ Peer 11 · inbound                    │
+│ IPv4 203.0.113.11:50011              │
+│ Client   Knots:20251010              │
 │          protocol 70016              │
-│          connected 17h 05m           │
-│ Ping     250 ms (min 200 ms)         │
+│          connected 14h 05m           │
+│ Ping     100 ms (min 80 ms)          │
 │          offset 0 s                  │
 │ Synced   headers 900,000             │
+│          blocks 900,000              │
 ╰──────────────────────────────────────╯
   1  2Peers  3  4  5  6          ▲2 · ?
