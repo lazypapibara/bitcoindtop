@@ -110,6 +110,11 @@ const BLOCKS_BACKOFF: u32 = 30;
 /// waits for it, is held up for little more than an interval.
 const BLOCKS_PER_READ: usize = 12;
 
+/// How many times a tip's statistics and miner are read at most: when it comes, and on the next
+/// polls if that failed. A failure that lasts, such as a method the node doesn't allow, then costs
+/// the node and the log a few calls a block rather than one every poll.
+const TIP_READS: u32 = 3;
+
 /// The network's traffic.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Traffic {
@@ -266,8 +271,10 @@ pub struct Collector<R> {
     /// The tip whose per-block values have been read.
     tip: Option<String>,
     /// The tip whose statistics and miner have been read: until they are, they are read again on
-    /// every poll.
+    /// the next polls, up to [`TIP_READS`] times in all.
     tip_block: Option<String>,
+    /// How many times the current tip's statistics and miner have been read.
+    tip_reads: u32,
     /// The epoch's first block and its time, kept until the epoch changes.
     epoch_start: Option<(u64, u64)>,
     /// How often the fast group runs; the peers group runs at twice it.
@@ -300,6 +307,7 @@ impl<R: Rpc> Collector<R> {
             screen: Screen::default(),
             tip: None,
             tip_block: None,
+            tip_reads: 0,
             epoch_start: None,
             interval: DEFAULT_INTERVAL,
             blocks_batch: BLOCKS_PER_READ,
@@ -495,6 +503,7 @@ impl<R: Rpc> Collector<R> {
             if moved.is_some() {
                 self.overview.new_block_at = Some(unix);
             }
+            self.tip_reads = 0;
             self.read_tip(height, &hash);
             self.per_block(height, tip_time);
             if let Some((from, moved)) = moved {
@@ -506,7 +515,7 @@ impl<R: Rpc> Collector<R> {
             if let Some(heavy) = self.due.get_mut(2) {
                 *heavy = now;
             }
-        } else if self.tip_block.as_deref() != Some(hash.as_str()) {
+        } else if self.tip_block.as_deref() != Some(hash.as_str()) && self.tip_reads < TIP_READS {
             // The tip's block couldn't be read when it came: once more.
             self.read_tip(height, &hash);
         }
@@ -549,8 +558,9 @@ impl<R: Rpc> Collector<R> {
 
     /// The tip's statistics and miner, both of the block `hash`. When either can't be read, or the
     /// statistics, asked by height, are of another block because the tip moved in between, nothing
-    /// is kept, and the next poll reads them again.
+    /// is kept, and the next poll reads them again, up to [`TIP_READS`] times in all.
     fn read_tip(&mut self, height: u64, hash: &str) {
+        self.tip_reads = self.tip_reads.saturating_add(1);
         let stats = match self.rpc.request(&GetBlockStats { height }) {
             Ok(stats) if stats.blockhash == hash => stats,
             Ok(_) => return,
@@ -1184,13 +1194,31 @@ mod tests {
                 s += 1;
             }
             assert!(s < 3600, "no block in an hour");
-            run(&mut collector, &clock, s, 4);
+            run(&mut collector, &clock, s, 1);
             assert_eq!(last(&collector), first, "{fail:?}");
             collector.rpc.fail = None;
             collector.rpc.other_stats = false;
-            run(&mut collector, &clock, s + 4, 2);
+            run(&mut collector, &clock, s + 1, 4);
             assert_eq!(last(&collector), height(&collector), "{fail:?}");
             assert!(collector.overview().last_block.as_ref().is_some_and(|block| !block.miner.is_empty()));
+        }
+    }
+
+    /// A tip's block that can never be read, as with a method the node doesn't allow, is tried a
+    /// few times a block, not on every poll.
+    #[test]
+    fn tip_reads_bounded() {
+        for fail in ["getblockstats", "getblock"] {
+            let (mut collector, clock, _) = collector();
+            collector.rpc.fail = Some(fail);
+            let first = collector.overview().chain.as_ref().map_or(0, |chain| chain.blocks);
+            run(&mut collector, &clock, 0, 3600);
+            let blocks = collector.overview().chain.as_ref().map_or(0, |chain| chain.blocks) - first;
+            let failures = collector.overview().failures;
+            assert!(
+                blocks > 0 && failures <= u64::from(TIP_READS) * (blocks + 1),
+                "{fail}: {failures} in {blocks} blocks"
+            );
         }
     }
 
