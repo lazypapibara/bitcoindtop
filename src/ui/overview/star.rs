@@ -499,7 +499,7 @@ fn legend_items(ctx: &Ctx<'_>) -> [[(String, Style, &'static str); 3]; 3] {
         [
             (dot.to_owned(), oldest(&star.full), "full"),
             (dot.to_owned(), oldest(&star.inbound), "inbound"),
-            (dot.to_owned(), oldest(&star.other), "feeler"),
+            (dot.to_owned(), oldest(&star.other), "other"),
         ],
         [
             (dot.to_owned(), oldest(&star.block), "block"),

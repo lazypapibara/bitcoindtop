@@ -27,7 +27,7 @@ expression: "render(&app, width, height)"
                         #13●      ●#2            out 350ms          │ Top   Knots:20251010 ×4      │
                         in 200ms   out 150ms     29.1 ip4 v2        ╰──────────────────────────────╯
 ╭──────────────────────────────────╮                                ╭─┐Recent events┌───┐6 Events┌─╮
-│ ● full       ● inbound  ● feeler │                                │ 27s #192 * feeler tor v2     │
+│ ● full       ● inbound  ● other  │                                │ 27s #192 * feeler tor v2     │
 │ ● block      ● manual   ○ gone   │                                │ 59s #192 * feeler tor v2     │
 │ ⠶ new block  ⠶ tx       ⠶ idle   │                                │  2m #191 * feeler ip4        │
 ╰──────────────────────────────────╯                                ╰──────────────────────────────╯

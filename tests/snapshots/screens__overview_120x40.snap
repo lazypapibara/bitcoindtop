@@ -37,7 +37,7 @@ expression: "render(&app, width, height)"
                                                                                         │  2m #191 * feeler ip4        │
                                                                                         │  2m #191 * feeler ip4        │
 ╭──────────────────────────────────╮                                                    │  4m #190 * feeler ip4 v2     │
-│ ● full       ● inbound  ● feeler │                                                    │                              │
+│ ● full       ● inbound  ● other  │                                                    │                              │
 │ ● block      ● manual   ○ gone   │                                                    │                              │
 │ ⠶ new block  ⠶ tx       ⠶ idle   │                                                    │                              │
 ╰──────────────────────────────────╯                                                    ╰──────────────────────────────╯

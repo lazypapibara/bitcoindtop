@@ -367,7 +367,7 @@ fn lines(ctx: &Ctx<'_>, panel: Panel, inner: usize, full: bool, rows: usize, syn
     match panel {
         Panel::System => system(ctx, inner, full),
         Panel::Core => core(ctx, full, syncing),
-        Panel::Network => network(ctx, full),
+        Panel::Network => network(ctx, inner, full),
         Panel::Networks => super::node::networks_lines(ctx, inner),
         Panel::Mempool => mempool_lines(ctx, inner, rows, full),
         Panel::Traffic | Panel::Events => Vec::new(),
@@ -581,7 +581,7 @@ fn rates_line(ctx: &Ctx<'_>, gap: &str) -> Vec<Span<'static>> {
 }
 
 /// Network: rates, totals, outbound types, v2, networks, top client; tighter in its short form.
-fn network(ctx: &Ctx<'_>, full: bool) -> Vec<Line<'static>> {
+fn network(ctx: &Ctx<'_>, inner: usize, full: bool) -> Vec<Line<'static>> {
     let overview = ctx.app.overview.as_deref();
     let gap = if full { "   " } else { " " };
     let mut lines = vec![Line::from(rates_line(ctx, if full { "    " } else { " " }))];
@@ -600,14 +600,7 @@ fn network(ctx: &Ctx<'_>, full: bool) -> Vec<Line<'static>> {
         ));
     }
     if let Some(p) = overview.and_then(|o| o.peers.as_ref()) {
-        let mut out = Vec::new();
-        for (i, (kind, count)) in p.outbound_types.iter().enumerate() {
-            if i > 0 {
-                out.push(dot(ctx));
-            }
-            out.extend([v(count.to_string()), l(ctx, format!(" {kind}"))]);
-        }
-        lines.push(kv(ctx, "Out", 6, out));
+        lines.push(kv(ctx, "Out", 6, outbound(ctx, &p.outbound_types, inner.saturating_sub(6))));
         let connected = overview.and_then(|o| o.network.as_ref()).map_or(0, |n| n.connections);
         let v2 = if full {
             vec![v(format!("{} of {connected}", p.v2)), l(ctx, " encrypted")]
@@ -636,6 +629,33 @@ fn network(ctx: &Ctx<'_>, full: bool) -> Vec<Line<'static>> {
         }
     }
     lines
+}
+
+/// The outbound connections by type in `room` columns: separated by dots, or by spaces where the
+/// dots don't fit, and only the types that fit whole.
+fn outbound(ctx: &Ctx<'_>, types: &[(String, u32)], room: usize) -> Vec<Span<'static>> {
+    let entries: Vec<(String, String)> =
+        types.iter().map(|(kind, count)| (count.to_string(), format!(" {kind}"))).collect();
+    let text: usize = entries.iter().map(|(count, kind)| count.chars().count() + kind.chars().count()).sum();
+    let dots = text + 3 * entries.len().saturating_sub(1) <= room;
+    let mut spans = Vec::new();
+    let mut used = 0;
+    for (i, (count, kind)) in entries.into_iter().enumerate() {
+        let gap = match (i, dots) {
+            (0, _) => 0,
+            (_, true) => 3,
+            (_, false) => 1,
+        };
+        used += gap + count.chars().count() + kind.chars().count();
+        if used > room {
+            break;
+        }
+        if gap > 0 {
+            spans.push(if dots { dot(ctx) } else { v(" ") });
+        }
+        spans.extend([v(count), l(ctx, kind)]);
+    }
+    spans
 }
 
 /// The mempool's fee bands as small bars, or one stacked bar in the wide layout.
@@ -950,5 +970,24 @@ mod tests {
     #[test]
     fn panels_leave_in_order() {
         assert_eq!(panels(&at(160, 23)), [Panel::System, Panel::Core, Panel::Events]);
+    }
+
+    /// The outbound types keep their dots where they fit, take spaces where they don't, and drop the
+    /// types that don't fit whole.
+    #[test]
+    fn outbound_fits() {
+        let app = App::default();
+        let theme = Theme::new(
+            &crate::ui::theme::Source::Terminal,
+            crate::ui::term::Depth::C16,
+            &crate::ui::term::palette::Palette::default(),
+        );
+        let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now: 0 };
+        let types = [("full".to_owned(), 8), ("block".to_owned(), 2), ("feeler".to_owned(), 1)];
+        let text = |room| outbound(&ctx, &types, room).iter().map(|s| s.content.as_ref()).collect::<String>();
+        assert_eq!(text(30), "8 full · 2 block · 1 feeler");
+        assert_eq!(text(24), "8 full 2 block 1 feeler");
+        assert_eq!(text(14), "8 full 2 block");
+        assert_eq!(text(5), "");
     }
 }

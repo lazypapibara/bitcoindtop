@@ -6,19 +6,25 @@
 //!   take theirs in id order. So a dot never moves round the circle, and new ones spread out.
 //! - **Distance**: the connected peers ranked by their last ping, fastest nearest, those not pinged
 //!   yet last; the square root of the rank spreads them evenly over the disc's area.
-//! - **Disconnected peers** keep their place for ten minutes, as a hollow dot.
+//! - **Disconnected peers** keep their place for ten minutes, as a hollow dot; only the latest
+//!   [`MOST_GONE`] do, so a node that churns through peers can't fill the star.
 //! - **Activity**: the peers that sent a new transaction since the last reading, and the peer that
 //!   sent the latest block, which stays it until another sends a newer one.
 //!
-//! Peer ids only grow while the node runs, so a new peer with an id lower than one already seen
-//! means the node restarted, or another node answers: the star starts again.
+//! Peer ids only grow while the node runs, so a new peer with an id lower than one already seen, or
+//! a peer whose connection time changed, means the node restarted, or another node answers: the
+//! star starts again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::rpc::types::PeerInfo;
 
 /// How long a disconnected peer stays on the star, in seconds.
 pub const GONE_FOR: u64 = 600;
+
+/// The most disconnected peers the star keeps; the ones gone longest leave first.
+pub const MOST_GONE: usize = 256;
 
 /// A peer's connection type, as the star tells them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,9 +100,10 @@ impl Star {
 
     /// Takes a new reading, `current`, made `unix` seconds since 1970, after `previous`.
     pub fn update(&mut self, previous: &[PeerInfo], current: &[PeerInfo], unix: u64) {
-        let restarted = current
-            .iter()
-            .any(|p| !self.points.contains_key(&p.id) && self.highest.is_some_and(|highest| p.id < highest));
+        let restarted = current.iter().any(|p| match self.points.get(&p.id) {
+            Some(point) => point.since != p.conntime,
+            None => self.highest.is_some_and(|highest| p.id < highest),
+        });
         if restarted {
             *self = Self::default();
         }
@@ -115,25 +122,43 @@ impl Star {
         }
         let connected: BTreeSet<u64> = current.iter().map(|p| p.id).collect();
         for (id, point) in &mut self.points {
-            if point.gone.is_none() && !connected.contains(id) {
+            if connected.contains(id) {
+                point.gone = None;
+            } else if point.gone.is_none() {
                 point.gone = Some(unix);
             }
         }
         self.points.retain(|_, point| point.gone.is_none_or(|gone| unix.saturating_sub(gone) <= GONE_FOR));
+        self.keep_latest_gone();
         let mut arrived: Vec<&PeerInfo> = current.iter().filter(|p| !self.points.contains_key(&p.id)).collect();
         arrived.sort_by_key(|p| p.id);
-        for peer in arrived {
-            let point = Point {
-                angle: widest_gap(self.points.values().map(|p| p.angle)),
-                distance: 1.0,
-                kind: Kind::of(&peer.connection_type),
-                since: peer.conntime,
-                gone: None,
-            };
-            self.points.insert(peer.id, point);
+        if !arrived.is_empty() {
+            let mut gaps = Gaps::new(self.points.values().map(|p| p.angle));
+            for peer in arrived {
+                let point = Point {
+                    angle: gaps.take(),
+                    distance: 1.0,
+                    kind: Kind::of(&peer.connection_type),
+                    since: peer.conntime,
+                    gone: None,
+                };
+                self.points.insert(peer.id, point);
+            }
         }
         self.highest = self.highest.max(current.iter().map(|p| p.id).max());
         self.rank(current);
+    }
+
+    /// Drops the disconnected peers past the latest [`MOST_GONE`], those gone longest first.
+    fn keep_latest_gone(&mut self) {
+        let mut gone: Vec<(u64, u64)> = self.points.iter().filter_map(|(&id, p)| p.gone.map(|at| (at, id))).collect();
+        if gone.len() <= MOST_GONE {
+            return;
+        }
+        gone.sort_unstable();
+        for (_, id) in gone.iter().take(gone.len().saturating_sub(MOST_GONE)) {
+            self.points.remove(id);
+        }
     }
 
     /// Sets the connected peers' distances by their last ping.
@@ -141,8 +166,8 @@ impl Star {
         let mut order: Vec<(Option<f64>, u64)> = current.iter().map(|p| (p.pingtime, p.id)).collect();
         order.sort_by(|a, b| match (a.0, b.0) {
             (Some(x), Some(y)) => x.total_cmp(&y).then(a.1.cmp(&b.1)),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
             (None, None) => a.1.cmp(&b.1),
         });
         #[expect(clippy::cast_precision_loss, reason = "a count of peers, far below 2^52")]
@@ -157,20 +182,68 @@ impl Star {
     }
 }
 
-/// The middle of the widest gap between `taken` angles, in turns; 0 when none is taken.
-fn widest_gap(taken: impl Iterator<Item = f64>) -> f64 {
-    let mut angles: Vec<f64> = taken.collect();
-    angles.sort_by(f64::total_cmp);
-    let Some(&first) = angles.first() else { return 0.0 };
-    // Each angle to the next, the last round to the first; the first of equal gaps wins.
-    let mut best: Option<(f64, f64)> = None;
-    for (i, &a) in angles.iter().enumerate() {
-        let b = angles.get(i + 1).copied().unwrap_or(first + 1.0);
-        if best.is_none_or(|(gap, _)| b - a > gap + 1e-9) {
-            best = Some((b - a, a + (b - a) / 2.0));
-        }
+/// A gap between two taken angles, in turns: from `start` for `length`.
+#[derive(Clone, Copy, Debug)]
+struct Gap {
+    /// Where it starts; the gap round past the last angle starts at it, and may end past 1.
+    start: f64,
+    /// How long it is.
+    length: f64,
+}
+
+impl Ord for Gap {
+    /// Longer gaps first; of equal ones, the one that starts first.
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.length.total_cmp(&other.length).then_with(|| other.start.total_cmp(&self.start))
     }
-    best.map_or(0.0, |(_, middle)| middle.rem_euclid(1.0))
+}
+
+impl PartialOrd for Gap {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Gap {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Gap {}
+
+/// The gaps between taken angles, widest first, for giving new peers theirs one after another.
+struct Gaps {
+    /// The gaps; empty while no angle is taken.
+    heap: BinaryHeap<Gap>,
+}
+
+impl Gaps {
+    /// The gaps between the `taken` angles, each to the next and the last round to the first.
+    fn new(taken: impl Iterator<Item = f64>) -> Self {
+        let mut angles: Vec<f64> = taken.collect();
+        angles.sort_by(f64::total_cmp);
+        let first = angles.first().copied().unwrap_or(0.0);
+        let heap = angles
+            .iter()
+            .enumerate()
+            .map(|(i, &a)| Gap { start: a, length: angles.get(i + 1).copied().unwrap_or(first + 1.0) - a })
+            .collect();
+        Self { heap }
+    }
+
+    /// Takes the middle of the widest gap, which leaves its two halves; 0 when no angle is taken.
+    fn take(&mut self) -> f64 {
+        let Some(gap) = self.heap.pop() else {
+            self.heap.push(Gap { start: 0.0, length: 1.0 });
+            return 0.0;
+        };
+        let half = gap.length / 2.0;
+        let middle = gap.start + half;
+        self.heap.push(Gap { start: gap.start, length: half });
+        self.heap.push(Gap { start: middle, length: half });
+        middle.rem_euclid(1.0)
+    }
 }
 
 #[cfg(test)]
@@ -276,5 +349,55 @@ mod tests {
         star.update(&before, &after, 5100);
         assert_eq!(star.points().keys().copied().collect::<Vec<_>>(), vec![0]);
         assert_eq!(star.points()[&0].angle, 0.0);
+    }
+
+    /// `peer` connected at `conntime`.
+    fn since(mut peer: PeerInfo, conntime: u64) -> PeerInfo {
+        peer.conntime = conntime;
+        peer
+    }
+
+    /// A node restarted soon after its start reuses ids: a peer whose connection time changed means
+    /// the star starts again, with the new peers' types and ages.
+    #[test]
+    fn restart_reusing_ids() {
+        let mut star = Star::default();
+        let before: Vec<_> = (0..10).map(|id| since(peer(id, "inbound", None, 0, 0), 1000)).collect();
+        star.update(&[], &before, 5000);
+        let after: Vec<_> = (0..6).map(|id| since(peer(id, "outbound-full-relay", None, 0, 0), 2000)).collect();
+        star.update(&before, &after, 5100);
+        assert_eq!(star.points().keys().copied().collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5]);
+        assert!(star.points().values().all(|p| p.kind == Kind::Full && p.since == 2000 && p.gone.is_none()));
+    }
+
+    /// A peer missing from one reading and back in the next is connected again, not gone.
+    #[test]
+    fn back_again() {
+        let mut star = Star::default();
+        let two = vec![peer(1, "inbound", None, 0, 0), peer(2, "inbound", None, 0, 0)];
+        star.update(&[], &two, 5000);
+        let one = vec![peer(1, "inbound", None, 0, 0)];
+        star.update(&two, &one, 5004);
+        star.update(&one, &two, 5008);
+        assert_eq!(star.points()[&2].gone, None);
+        assert_eq!(star.points()[&2].angle, 0.5);
+    }
+
+    /// A node that answers every reading with new peers can't grow the star past the connected
+    /// peers and the latest [`MOST_GONE`] gone.
+    #[test]
+    fn churn_is_bounded() {
+        let mut star = Star::default();
+        let template = peer(0, "inbound", None, 0, 0);
+        let mut previous = Vec::new();
+        for reading in 0..10_u64 {
+            let current: Vec<_> = (0..500).map(|i| PeerInfo { id: reading * 1000 + i, ..template.clone() }).collect();
+            star.update(&previous, &current, 5000 + reading * 4);
+            assert!(star.points().len() <= current.len() + MOST_GONE);
+            previous = current;
+        }
+        assert_eq!(star.points().values().filter(|p| p.gone.is_some()).count(), MOST_GONE);
+        // The ones kept are the latest gone.
+        assert!(star.points().keys().all(|&id| id >= 8000));
     }
 }
