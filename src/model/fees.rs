@@ -66,12 +66,13 @@ pub fn btc_to_sats(btc: f64) -> u64 {
     }
 }
 
-/// An `estimatesmartfee` result in sat/vB, or `None` when it has no estimate (BTC/kvB × 10⁵).
+/// An `estimatesmartfee` result in sat/vB, or `None` when it has no estimate, or none that can be a
+/// fee rate (BTC/kvB × 10⁵).
 pub fn estimate_sats_per_vbyte(estimate: &SmartFee) -> Option<f64> {
     if !estimate.errors.0.is_empty() {
         return None;
     }
-    estimate.feerate.map(|rate| rate * 100_000.0)
+    estimate.feerate.map(|rate| rate * 100_000.0).filter(|rate| rate.is_finite() && *rate >= 0.0)
 }
 
 /// One transaction of a projected block.
@@ -139,6 +140,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// An estimate that can't be a fee rate, negative or too large to be finite in sat/vB, is none.
+    #[test]
+    fn impossible_estimates() {
+        let estimate = |feerate: f64| SmartFee { feerate: Some(feerate), blocks: 2, errors: Default::default() };
+        assert_eq!(estimate_sats_per_vbyte(&estimate(0.0001)), Some(10.0));
+        for feerate in [-1.0, 1e308, f64::NAN] {
+            assert_eq!(estimate_sats_per_vbyte(&estimate(feerate)), None, "{feerate}");
+        }
+    }
 
     /// The band of a single transaction paying `fee_sats` for `vbytes`.
     fn band_of(fee_sats: u64, vbytes: u64) -> String {

@@ -194,10 +194,12 @@ pub(super) fn none(ctx: &Ctx<'_>) -> Span<'static> {
     Span::styled("–", ctx.styles.faint)
 }
 
-/// `text` padded or cut to exactly `width` columns.
+/// `text` padded or cut to exactly `width` columns; nothing at all in none.
 pub(super) fn fit(text: &str, width: usize) -> String {
     let count = text.chars().count();
-    if count > width {
+    if width == 0 {
+        String::new()
+    } else if count > width {
         let mut cut: String = text.chars().take(width.saturating_sub(1)).collect();
         cut.push('…');
         cut
@@ -410,6 +412,15 @@ pub(super) fn whole(value: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text fits exactly: padded, cut with an ellipsis, or nothing in no room.
+    #[test]
+    fn fitting() {
+        assert_eq!(fit("ab", 4), "ab  ");
+        assert_eq!(fit("abcdef", 4), "abc…");
+        assert_eq!(fit("abc", 0), "");
+        assert_eq!(fit("", 0), "");
+    }
 
     /// Rates on a log scale: a burst leaves the quiet rates their height, a gap stays a gap, a
     /// trickle keeps a dot, and only a rate past the top raises it, tenfold.
