@@ -38,6 +38,9 @@ use crate::rpc::types::PeerInfo;
 /// The ages, in seconds, at which a connection's dot gets a step stronger: ten minutes, an hour, a
 /// day.
 const AGE_STEPS: [u64; 3] = [600, 3600, 86_400];
+/// Seconds the centre panel's border stays lit after a new block.
+const NEW_BLOCK_LIT: u64 = 10;
+
 /// The centre panel's height: three lines in a border.
 const CENTRE_HEIGHT: i32 = 5;
 /// The braille dot of each sub-cell, by column then row.
@@ -321,7 +324,13 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
         })
     };
     if let Some(rect) = panel(bx, by, centre_width, CENTRE_HEIGHT) {
-        let block = Block::bordered().border_set(set).border_style(fg(ctx.theme.accent.chain));
+        // Lit as the lines that carry a block, for a while after a new one.
+        let lit = overview.new_block_at.is_some_and(|at| ctx.app.now.saturating_sub(at) < NEW_BLOCK_LIT);
+        if lit {
+            ctx.app.ticking.set(true);
+        }
+        let color = if lit { ctx.theme.star.line_block } else { ctx.theme.accent.chain };
+        let block = Block::bordered().border_set(set).border_style(fg(color));
         frame.render_widget(block, rect);
     }
     let buffer = frame.buffer_mut();

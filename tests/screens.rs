@@ -739,6 +739,29 @@ fn ticking_frames() {
     assert!(late.stale() && ticks(&late, 160, 48), "late data's age");
 }
 
+/// The star's centre panel takes the colour of a line carrying a block for ten seconds after a new
+/// block, and the frame is drawn every second meanwhile so it goes out on time.
+#[test]
+fn new_block_lights_the_node() {
+    let theme = Theme::new(&Source::Terminal, Depth::C256, &Palette::default());
+    let lit_cells = |app: &App| {
+        let mut terminal = Terminal::new(TestBackend::new(160, 48)).unwrap();
+        terminal.draw(|frame| screens::draw(frame, app, &theme, Symbols::Braille)).unwrap();
+        let orange = ratatui::style::Color::from(theme.star.line_block);
+        let buffer = terminal.backend().buffer();
+        buffer.content().iter().filter(|cell| cell.symbol() == "─" && cell.fg == orange).count()
+    };
+    let mut app = live(Screen::Overview);
+    app.overview.as_mut().unwrap().new_block_at = Some(app.now - 9);
+    let lit = lit_cells(&app);
+    assert!(app.ticking.get());
+    app.overview.as_mut().unwrap().new_block_at = Some(app.now - 10);
+    // Other panels may share the colour: the centre's top and bottom borders are the difference.
+    let unlit = lit_cells(&app);
+    assert!(lit >= unlit + 20, "{lit} lit, {unlit} not");
+    assert!(!app.ticking.get());
+}
+
 /// The help, at a common size and at the smallest dashboard.
 #[test]
 fn help() {
