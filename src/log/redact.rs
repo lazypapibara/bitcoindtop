@@ -80,10 +80,20 @@ impl Redactor {
             return Cow::Borrowed(text);
         }
         found.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        // Each step's text still holds the secrets not yet replaced: wiped when the next replaces it.
+        // Each step's text still holds the secrets not yet replaced: it is built in a buffer sized
+        // for it up front, so growing it leaves no copy behind, and wiped when the next replaces it.
         let mut masked = Zeroizing::new(text.to_owned());
         for secret in found {
-            masked = Zeroizing::new(masked.replace(secret, MASK));
+            let room = MASK.len().saturating_mul(masked.matches(secret).count());
+            let mut next = Zeroizing::new(String::with_capacity(masked.len().saturating_add(room)));
+            let mut from = 0;
+            for (at, _) in masked.match_indices(secret) {
+                next.push_str(masked.get(from..at).unwrap_or_default());
+                next.push_str(MASK);
+                from = at.saturating_add(secret.len());
+            }
+            next.push_str(masked.get(from..).unwrap_or_default());
+            masked = next;
         }
         Cow::Owned(std::mem::take(&mut *masked))
     }
