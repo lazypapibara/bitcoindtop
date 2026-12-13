@@ -163,9 +163,7 @@ impl<C: Connect> Client<C> {
         let password = auth.password.is_some();
         let cookie_allowed = auth.local && !password;
         let header = match auth.password {
-            Some((user, password)) => {
-                Some(basic_header(&Zeroizing::new(format!("{user}:{}", password.expose())), true))
-            }
+            Some((user, password)) => Some(basic_header(&user, password.expose(), true)),
             None if cookie_allowed => read_cookie_header(&auth.cookie),
             None => None,
         };
@@ -423,17 +421,17 @@ fn timeout_for(methods: &[&str]) -> Duration {
     }
 }
 
-/// `Basic …` for `credentials` (`user:password`), registered with the logger with its parts:
-/// for the whole session if `lasting`, as configured credentials are, otherwise as a cookie's.
-fn basic_header(credentials: &str, lasting: bool) -> Secret {
+/// `Basic …` for `user` and `password`, registered with the logger with its parts, the password
+/// exactly as given: for the whole session if `lasting`, as configured credentials are, otherwise as
+/// a cookie's.
+fn basic_header(user: &str, password: &str, lasting: bool) -> Secret {
     let register = if lasting { crate::log::register_lasting_secret } else { crate::log::register_secret };
+    let credentials = Zeroizing::new(format!("{user}:{password}"));
     let token = base64::encode(credentials.as_bytes());
     let header = Secret::new(format!("Basic {}", token.as_str()));
     register(&header);
     register(&Secret::new(token.to_string()));
-    if let Some((_, password)) = credentials.split_once(':') {
-        register(&Secret::new(password.to_owned()));
-    }
+    register(&Secret::new(password.to_owned()));
     header
 }
 
@@ -441,7 +439,8 @@ fn basic_header(credentials: &str, lasting: bool) -> Secret {
 /// missing cookie is normal before the node first starts.
 fn read_cookie_header(path: &std::path::Path) -> Option<Secret> {
     match cookie::read(path) {
-        Ok(cookie) => Some(basic_header(cookie.expose(), false)),
+        // Checked as `user:password` when read; Core's user, `__cookie__`, has no `:`.
+        Ok(cookie) => cookie.expose().split_once(':').map(|(user, password)| basic_header(user, password, false)),
         Err(error) => {
             crate::debug!("no usable cookie: {}", crate::log::chain(&error));
             None

@@ -176,7 +176,7 @@ pub fn hide_addresses() {
 }
 
 /// `text` with every registered secret masked, and its addresses under [`hide_addresses`].
-fn mask(text: &str) -> String {
+pub(crate) fn mask(text: &str) -> String {
     let masked = SECRETS.lock().unwrap_or_else(PoisonError::into_inner).mask(text).into_owned();
     without_addresses(masked, HIDE_ADDRESSES.load(Ordering::Relaxed))
 }

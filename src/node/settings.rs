@@ -8,9 +8,10 @@
 //! - **Host and port:** `--rpc-host`, `BITCOIN_RPC_HOST`, `127.0.0.1`; `--rpc-port`,
 //!   `BITCOIN_RPC_PORT`, `rpcport=`, the network's default.
 //! - **Credentials:** a user and password (`--rpc-user` or `BITCOIN_RPC_USER`, with
-//!   `BITCOIN_RPC_PASSWORD`; or `rpcuser=` and `rpcpassword=`), tried first; the cookie
-//!   (`rpccookiefile=`, relative to the network's data directory, or `.cookie` there) otherwise and
-//!   whenever the password is refused.
+//!   `BITCOIN_RPC_PASSWORD`; or `rpcuser=` and `rpcpassword=`); the cookie (`rpccookiefile=`,
+//!   relative to the network's data directory, or `.cookie` there) when there is none. A user name
+//!   is checked the same wherever it comes from: HTTP Basic authentication splits `user:password` at
+//!   the first `:`, so a user with one would send part of itself as the password.
 //!
 //! Unlike the original, there is no `--rpc-password`: a password on the command line can be read by
 //! every user of the machine in the process list, so it comes only from the environment or the file.
@@ -49,9 +50,9 @@ pub struct Settings {
     pub network: Network,
     /// The RPC interface.
     pub endpoint: HostPort,
-    /// A user and password to try first, if any.
+    /// A user and password, if any: then the only credentials sent.
     pub password: Option<(String, Secret)>,
-    /// Where the cookie is, used when there is no password or it is refused.
+    /// Where the cookie is, used when there is no password.
     pub cookie: PathBuf,
     /// The `bitcoin.conf` that was read.
     pub conf_path: PathBuf,
@@ -77,8 +78,24 @@ pub enum SettingsError {
         /// What it should be.
         expected: &'static str,
     },
+    /// An option of `bitcoin.conf` has a value that can't be used.
+    InvalidConf {
+        /// The option.
+        option: &'static str,
+        /// What it should be.
+        expected: &'static str,
+    },
     /// No data directory was given and `HOME` isn't set.
     NoHome,
+}
+
+/// What a user name must be, as the errors say it.
+pub const RPC_USER_EXPECTED: &str = "a user name without ':' or control characters";
+
+/// Whether `user` can go in HTTP Basic authentication as it is: not empty, without the `:` that
+/// ends the user, and without control characters.
+pub fn is_valid_rpc_user(user: &str) -> bool {
+    !user.is_empty() && !user.contains(':') && !user.chars().any(char::is_control)
 }
 
 impl fmt::Display for SettingsError {
@@ -87,6 +104,9 @@ impl fmt::Display for SettingsError {
         match self {
             Self::InvalidEnv { name, value, expected } => {
                 write!(f, "{name} is '{}': expected {expected}", sanitize::for_message(value))
+            }
+            Self::InvalidConf { option, expected } => {
+                write!(f, "{option} in bitcoin.conf can't be used: expected {expected}")
             }
             Self::NoHome => f.write_str("HOME isn't set, so the node's data directory can't be found; use --datadir"),
         }
@@ -175,7 +195,19 @@ pub fn resolve(requested: &Requested, env: impl Fn(&str) -> Option<OsString>) ->
         },
     };
 
-    let user = requested.user.clone().or_else(|| text("BITCOIN_RPC_USER"));
+    let user = match requested.user.clone() {
+        Some(user) => Some(user),
+        None => match text("BITCOIN_RPC_USER") {
+            Some(user) if !is_valid_rpc_user(&user) => {
+                return Err(SettingsError::InvalidEnv {
+                    name: "BITCOIN_RPC_USER",
+                    value: user,
+                    expected: RPC_USER_EXPECTED,
+                });
+            }
+            user => user,
+        },
+    };
     let password = text("BITCOIN_RPC_PASSWORD").map(Secret::new);
     let password = match (user, password) {
         (Some(user), Some(password)) => Some((user, password)),
@@ -184,6 +216,9 @@ pub fn resolve(requested: &Requested, env: impl Fn(&str) -> Option<OsString>) ->
             None
         }
         (None, None) => match (conf.get("rpcuser"), conf.get("rpcpassword")) {
+            (Some(user), Some(_)) if !is_valid_rpc_user(user) => {
+                return Err(SettingsError::InvalidConf { option: "rpcuser", expected: RPC_USER_EXPECTED });
+            }
             (Some(user), Some(password)) => Some((user.to_owned(), Secret::new(password.to_owned()))),
             _ => None,
         },
@@ -381,6 +416,36 @@ mod tests {
         let error = resolve(&Requested::default(), |name| env.get(name).cloned()).unwrap_err();
         assert!(matches!(error, SettingsError::InvalidEnv { name: "BITCOIN_RPC_PORT", .. }));
         assert_eq!(resolve(&Requested::default(), |_| None).unwrap_err(), SettingsError::NoHome);
+    }
+
+    /// A user name with a `:`, a control character or nothing is refused from the environment and
+    /// from `bitcoin.conf`, as on the command line.
+    #[test]
+    fn rpc_users_checked() {
+        for bad in ["", "a:b", "user\n", "\u{1b}[2J"] {
+            assert!(!is_valid_rpc_user(bad), "{bad:?}");
+        }
+        assert!(is_valid_rpc_user("alice") && is_valid_rpc_user("Ünïcode user"));
+        let home = TempDir::new("rpc-users");
+        let resolve_with = |conf: &str, vars: &[(&'static str, &str)]| {
+            write(home.path(), ".bitcoin/bitcoin.conf", conf);
+            let mut env: HashMap<&str, OsString> = vars.iter().map(|(k, v)| (*k, OsString::from(v))).collect();
+            env.insert("HOME", home.path().as_os_str().to_owned());
+            resolve(&Requested::default(), |name| env.get(name).cloned())
+        };
+        // A line of bitcoin.conf can't hold a line break, but it can hold other control characters.
+        for bad in ["a:b", "us\u{7}er"] {
+            let error = resolve_with("", &[("BITCOIN_RPC_USER", bad), ("BITCOIN_RPC_PASSWORD", "pw")]).unwrap_err();
+            assert!(matches!(error, SettingsError::InvalidEnv { name: "BITCOIN_RPC_USER", .. }), "{error}");
+            let error = resolve_with(&format!("rpcuser={bad}\nrpcpassword=pw\n"), &[]).unwrap_err();
+            assert_eq!(error, SettingsError::InvalidConf { option: "rpcuser", expected: RPC_USER_EXPECTED });
+        }
+        let error = resolve_with("", &[("BITCOIN_RPC_USER", "user\n"), ("BITCOIN_RPC_PASSWORD", "pw")]).unwrap_err();
+        assert!(matches!(error, SettingsError::InvalidEnv { name: "BITCOIN_RPC_USER", .. }), "{error}");
+        // An empty rpcuser= in bitcoin.conf is refused too, but only when it would be used.
+        let error = resolve_with("rpcuser=\nrpcpassword=pw\n", &[]).unwrap_err();
+        assert!(error.to_string().contains("rpcuser in bitcoin.conf"), "{error}");
+        assert!(resolve_with("rpcuser=\n", &[]).unwrap().password.is_none());
     }
 
     /// RPC hosts in their forms.

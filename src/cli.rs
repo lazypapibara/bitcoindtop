@@ -252,11 +252,11 @@ where
             }
             Long("rpc-user") => {
                 let value = text_value(&mut parser)?;
-                if value.is_empty() || value.contains(':') || value.chars().any(char::is_control) {
+                if !node::settings::is_valid_rpc_user(&value) {
                     return Err(CliError::InvalidValue {
                         option: "--rpc-user",
                         value,
-                        expected: "a user name without ':'",
+                        expected: node::settings::RPC_USER_EXPECTED,
                     });
                 }
                 options.rpc.user = Some(value);

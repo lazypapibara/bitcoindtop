@@ -323,6 +323,17 @@ fn credentials_are_registered_secrets() {
     assert!(!error.to_string().contains("unique-rpc-password-7c1"));
 }
 
+/// A configured password is masked in the log exactly, even with a user name holding a `:`, which
+/// the settings refuse but the client takes as given.
+#[test]
+fn password_masked_whatever_the_user() {
+    let dir = TempDir::new("rpc-mask");
+    let node = FakeNode::new("u:p", answer_ok);
+    let _client = client(&node, &dir, Some(("alice:bob", "unique-rpc-password-3e9")));
+    let masked = crate::log::mask("the password unique-rpc-password-3e9 alone");
+    assert!(!masked.contains("unique-rpc-password-3e9"), "{masked}");
+}
+
 /// The `result` of the recorded response to `method`.
 fn recorded(method: &str) -> Value {
     let text = match method {
