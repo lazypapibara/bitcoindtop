@@ -5,12 +5,12 @@ expression: "render(&app, width, height)"
 ╭─┐Bitcoin Core┌──────────────────────────────┐Enter more┌─╮╭─┐Networks┌───────────────────────────────────────────────────────────────────────────────────────╮
 │                                                          ││                                                                                                  │
 │                                                          ││ Net    Reach   In  Out Full Block  Limited                                                       │
-│                                                          ││ IPv4   ✓       2    8    6     2  no                                                             │
+│                                                          ││ IPv4   ✓       2    9    7     2  no                                                             │
 │ Version  31.0.0 · /Satoshi:31.0.0/                       ││ IPv6   ✗       1    0    0     0  yes                                                            │
 │ Uptime   node 1d 3h · host 14d 6h                        ││ onion  ✓       3    2    2     0  no                                                             │
 │ Chain    main · not pruned · 745 GB                      ││ I2P    ✗       0    0    0     0  yes                                                            │
 │ Disk     ■■■■■■■■■■■■■■ 412 GB free                      ││ CJDNS  ✗       0    0    0     0  yes                                                            │
-│ Network  active · 6 in 10 out                            ││ Proxy  127.0.0.1:9050 · onion                                                                    │
+│ Network  active · 6 in 11 out                            ││ Proxy  127.0.0.1:9050 · onion                                                                    │
 │ Latency  4 ms median · 31 ms max                         ││                                                                                                  │
 │                                                          ││ Local  demodemodemodemodemodemodemodemodemodemodemodemodemodemo.onion:8333                       │
 │                                                          ││                                                                                                  │

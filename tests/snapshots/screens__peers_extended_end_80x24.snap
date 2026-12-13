@@ -3,8 +3,8 @@ source: tests/screens.rs
 expression: end
 ---
 ╭─┐Peers┌─────────────────────────────────────────────────────┐x compact view┌─╮
-│ 16 peers · out 10 (8 full, 2 block) · in 6 · v2 8/16 · median ping 250 ms    │
-│ IPv4 10 · onion 5 · IPv6 1 · I2P 0 · CJDNS 0 · banned 1                      │
+│ 17 peers · out 11 (9 full, 2 block) · in 6 · v2 9/17 · median ping 250 ms    │
+│ IPv4 11 · onion 5 · IPv6 1 · I2P 0 · CJDNS 0 · banned 1                      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭─┐Every field┌─────────────────────┐s sort: ping ↑ · ← → columns 33–34 of 34┌─╮
 │     ID Services                               Local address                  │
@@ -21,8 +21,8 @@ expression: end
 │     15 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
 │      6 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50006                │
 │     16 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:8333                 │
+│    466 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50466                │
 │      7 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50007                │
 │      8 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50008                │
-│      9 NETWORK WITNESS NETWORK_LIMITED P2P_V2 192.0.2.1:50009                │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   1Ovw   2Peers   3Mem   4Blk   5Node   6Evt           31.0.0 · -2.0s+ · ▲2 · ?

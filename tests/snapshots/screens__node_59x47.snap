@@ -7,7 +7,7 @@ expression: "render(&app, width, height)"
 │ Uptime   node 1d 3h · host 14d 6h                       │
 │ Chain    main · not pruned · 745 GB                     │
 │ Disk     ■■■■■■■■■■■■■■ 412 GB free                     │
-│ Network  active · 6 in 10 out                           │
+│ Network  active · 6 in 11 out                           │
 │ Latency  4 ms median · 31 ms max                        │
 ╰─────────────────────────────────────────────────────────╯
 ╭─┐Memory┌────────────────────────────────────────────────╮
@@ -20,7 +20,7 @@ expression: "render(&app, width, height)"
 ╰─────────────────────────────────────────────────────────╯
 ╭─┐Networks┌──────────────────────────────────────────────╮
 │ Net    Reach   In  Out Full Block  Limited              │
-│ IPv4   ✓       2    8    6     2  no                    │
+│ IPv4   ✓       2    9    7     2  no                    │
 │ IPv6   ✗       1    0    0     0  yes                   │
 │ onion  ✓       3    2    2     0  no                    │
 │ I2P    ✗       0    0    0     0  yes                   │

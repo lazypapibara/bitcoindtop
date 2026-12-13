@@ -5,12 +5,12 @@ expression: "render(&app, width, height)"
 ╭─┐Events┐log: /home….log · read-only┌─╮
 │ f ≥ info · s rpc + log · / · r raw   │
 ╰──────────────────────────────────────╯
-╭─┐Latest first┌────────────┐12 of 12┌─╮
-│ ▶ 11:04 · Peer 192 disconnected: fe… │
-│   11:04 · Peer 192 connected: feele… │
-│   11:02 · Peer 191 disconnected: fe… │
-│   11:02 · Peer 191 connected: feele… │
-│   11:00 · Peer 190 disconnected: fe… │
-│   10:38 · Tor: onion service publis… │
+╭─┐Latest first┌────────────┐15 of 15┌─╮
+│ ▶ 11:04 · Peer 468 disconnected: fe… │
+│   11:04 · Peer 468 connected: feele… │
+│   11:03 · Peer 462 disconnected: in… │
+│   11:03 · Peer 466 connected: outbo… │
+│   11:02 · Peer 464 disconnected: fe… │
+│   11:02 · Peer 464 connected: feele… │
 ╰──────────────────────────────────────╯
   1  2  3  4  5  6Evt            ▲2 · ?

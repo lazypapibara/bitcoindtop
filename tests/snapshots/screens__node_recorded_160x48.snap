@@ -4,10 +4,10 @@ expression: "render(&app, 160, 48)"
 ---
 ╭─┐Bitcoin Core┌─────────────────────────────────╮╭─┐Networks┌──────────────────────────────────────────────╮╭─┐Indexes and chain tips┌────────────────────────╮
 │ Version   31.0.0 · /Satoshi:31.0.0/            ││ Net    Reach   In  Out Full Block  Limited              ││ txindex                   — off                 │
-│ Uptime    bitcoind 1d 3h                       ││ IPv4   ✓       2    8    6     2  no                    ││ basic block filter index  — off                 │
+│ Uptime    bitcoind 1d 3h                       ││ IPv4   ✓       2    9    7     2  no                    ││ basic block filter index  — off                 │
 │ Chain     main · pruned · 745 GB               ││ IPv6   ✗       1    0    0     0  yes                   ││ coinstatsindex            ✓ 974,710             │
 │ Disk      ■■■■■■■■■■■■■■■■■■■■■■ 412 GB free   ││ onion  ✓       3    2    2     0  no                    ││                                                 │
-│ Network   active · 6 in 10 out                 ││ I2P    ✗       0    0    0     0  yes                   ││ active         974,710                          │
+│ Network   active · 6 in 11 out                 ││ I2P    ✗       0    0    0     0  yes                   ││ active         974,710                          │
 │ Latency   4 ms median · 31 ms max              ││ CJDNS  ✗       0    0    0     0  yes                   ││ valid-fork     1 · 974,400                      │
 │ ▲ This is a pre-release test build             ││ Proxy  127.0.0.1:9050 · onion                           ││ valid-headers  0                                │
 │                                                ││                                                         ││ headers-only   0                                │

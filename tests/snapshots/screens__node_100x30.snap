@@ -6,11 +6,11 @@ expression: "render(&app, width, height)"
 │                                     ││                                                           │
 │                                     ││                                                           │
 │                                     ││ Net    Reach   In  Out Full Block  Limited                │
-│ Version  31.0.0 · /Satoshi:31.0.0/  ││ IPv4   ✓       2    8    6     2  no                      │
+│ Version  31.0.0 · /Satoshi:31.0.0/  ││ IPv4   ✓       2    9    7     2  no                      │
 │ Uptime   node 1d 3h · host 14d 6h   ││ IPv6   ✗       1    0    0     0  yes                     │
 │ Chain    main · not pruned · 745 GB ││ onion  ✓       3    2    2     0  no                      │
 │ Disk     ■■■■■■■■■■■■■■ 412 GB free ││ I2P    ✗       0    0    0     0  yes                     │
-│ Network  active · 6 in 10 out       ││ CJDNS  ✗       0    0    0     0  yes                     │
+│ Network  active · 6 in 11 out       ││ CJDNS  ✗       0    0    0     0  yes                     │
 │ Latency  4 ms median · 31 ms max    ││ Proxy  127.0.0.1:9050 · onion                             │
 │                                     ││                                                           │
 │                                     ││ Local  demodemodemodemodemodemod…odemodemodemo.onion:8333 │

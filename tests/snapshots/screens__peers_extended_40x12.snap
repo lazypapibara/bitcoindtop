@@ -3,7 +3,7 @@ source: tests/screens.rs
 expression: "render(&app, width, height)"
 ---
 ╭─┐Peers┌─────────────┐x compact view┌─╮
-│ 16 peers · out 10 · in 6 · v2 8      │
+│ 17 peers · out 11 · in 6 · v2 9      │
 ╰──────────────────────────────────────╯
 ╭─┐Every field┌───────────┐← → 1–2/34┌─╮
 │     ID Type  Net                     │

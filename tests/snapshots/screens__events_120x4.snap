@@ -3,4 +3,4 @@ source: tests/screens.rs
 expression: "render(&app, width, height)"
 ---
                                                                                                                         
-● Core 31.0.0 · cpu 12% · mem 38% · disk 60% · peers 16 · block 5m 43s · mempool 21% · $69,559
+● Core 31.0.0 · cpu 12% · mem 38% · disk 60% · peers 17 · block 5m 43s · mempool 21% · $69,559
