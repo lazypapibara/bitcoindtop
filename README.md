@@ -4,7 +4,7 @@ A terminal dashboard for a Bitcoin Core node, in the spirit of btop: dedicated s
 
 > **Status:** 0.x releases. Options and configuration keys may still change from one minor version to the next.
 
-![The overview: the node's peers as a star around it, coloured by connection type, with host, node, mempool, networks, traffic and recent events beside it](assets/overview.svg)
+![The overview: a star graph of the node and its peers, coloured by connection type, with host, node, mempool, networks, traffic and recent events around it](assets/overview.svg)
 
 ## Screens
 
