@@ -221,8 +221,18 @@ impl<C: Connect> Client<C> {
             .collect();
         let label = format!("batch of {} ({})", calls.len(), R::METHOD);
         let response = self.exchange(&Value::Array(body), &label, &[R::METHOD])?;
-        let replies: Vec<Reply<'_>> = serde_json::from_slice(&response)
-            .map_err(|_| RpcError::Malformed("the response to a batch isn't an array of JSON-RPC objects"))?;
+        let replies: Vec<Reply<'_>> = match serde_json::from_slice(&response) {
+            Ok(replies) => replies,
+            // A whole-batch failure comes back as a single error object, the node's error.
+            Err(_) => {
+                return Err(match serde_json::from_slice::<Reply<'_>>(&response) {
+                    Ok(Reply { error: Some(error), .. }) => {
+                        RpcError::Node { code: error.code, message: error.message.chars().take(500).collect() }
+                    }
+                    _ => RpcError::Malformed("the response to a batch isn't an array of JSON-RPC objects"),
+                });
+            }
+        };
         let mut results: Vec<Option<Result<R::Response, RpcError>>> = calls.iter().map(|_| None).collect();
         for reply in replies {
             let slot = reply.id.and_then(|id| id.checked_sub(first)).and_then(|i| usize::try_from(i).ok());

@@ -219,6 +219,24 @@ fn batches() {
     assert_eq!(node.calls.get(), 1);
 }
 
+/// A batch refused whole, with one error object instead of an array, fails with the node's error,
+/// read straight into types as from a generic batch.
+#[test]
+fn batch_refused_whole() {
+    let dir = TempDir::new("rpc-batch-refused");
+    let node = FakeNode::new(
+        "u:p",
+        |_| json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "batch too large"}}),
+    );
+    let client = client(&node, &dir, Some(("u", "p")));
+    for error in [
+        client.request_batch(&[types::Uptime, types::Uptime]).unwrap_err(),
+        client.batch(&[("uptime", json!([]))]).unwrap_err(),
+    ] {
+        assert!(matches!(&error, RpcError::Node { code: -32600, message } if message == "batch too large"), "{error}");
+    }
+}
+
 /// A new cookie after the node restarts is picked up: one retry, then used directly
 /// (`test_new_cookie_after_bitcoind_restart_is_picked_up`).
 #[test]
