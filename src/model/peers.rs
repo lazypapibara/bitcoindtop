@@ -1,7 +1,7 @@
 //! The peers: a summary for the overview, ported from the original's `summarize_peers`,
 //! and the list the Peers screen draws, with each peer's traffic history, the connections and
-//! disconnections seen between reads, the address manager's counts and how many
-//! addresses are banned.
+//! disconnections seen between reads, where each sits on the overview's star, the address
+//! manager's counts and how many addresses are banned.
 //!
 //! What is kept stays small whatever the node sends: its text is bounded when read
 //! (`rpc::types`), events hold only a fixed word for the type and the network, the bans only their
@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::history::History;
+use super::star::Star;
 use crate::rpc::types::{AddrmanCounts, Banned, PeerInfo};
 
 /// How many traffic readings each peer keeps: the peers are read every two intervals, so about ten
@@ -195,12 +196,19 @@ pub struct PeerList {
     pub addrman: Option<BTreeMap<String, AddrmanCounts>>,
     /// How many addresses and subnets are banned, once read.
     pub banned: Option<Bans>,
+    /// Where each peer sits on the overview's star.
+    star: Star,
 }
 
 impl PeerList {
     /// The peers, in the node's order.
     pub fn peers(&self) -> &[PeerInfo] {
         &self.peers
+    }
+
+    /// Where each peer sits on the overview's star.
+    pub fn star(&self) -> &Star {
+        &self.star
     }
 
     /// Peer `id`'s traffic, once it has been read twice.
@@ -241,6 +249,7 @@ impl PeerList {
         let current: BTreeMap<u64, ()> = peers.iter().map(|p| (p.id, ())).collect();
         events
             .extend(self.peers.iter().filter(|p| !current.contains_key(&p.id)).map(|p| Connection::of(p, unix, false)));
+        self.star.update(&self.peers, &peers, unix);
         self.peers = peers.into();
         self.traffic = traffic;
         self.read_at = Some(now);
@@ -428,6 +437,37 @@ pub fn client_version(subver: &str) -> String {
     let first = subver.trim_matches('/').split('/').next().unwrap_or_default();
     let version = first.rsplit_once(':').map_or(first, |(_, version)| version);
     if version.is_empty() { "?".to_owned() } else { crate::sanitize::for_screen(version).into_owned() }
+}
+
+/// The client in a few characters, for the overview's star: `31.0` for Bitcoin Core 31.0.x,
+/// `K29.1` for Knots on Core 29.1, otherwise its name; at most eight letters, digits and dots, or
+/// `?`.
+pub fn client_short(subver: &str) -> String {
+    let parts: Vec<&str> = subver.trim_matches('/').split('/').collect();
+    let first = parts.first().copied().unwrap_or_default();
+    let (name, version) = first.split_once(':').unwrap_or((first, ""));
+    let short = if name == "Satoshi" {
+        let knots = parts.iter().any(|part| part.starts_with("Knots"));
+        let release: Vec<&str> = version.split('.').take(2).collect();
+        format!("{}{}", if knots { "K" } else { "" }, release.join("."))
+    } else {
+        name.to_owned()
+    };
+    let short: String = short.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').take(8).collect();
+    if short.is_empty() { "?".to_owned() } else { short }
+}
+
+/// A network in three letters, for the overview's star: `ip4`, `ip6`, `tor`, `i2p`, `cjd`.
+pub fn network_short(network: &str) -> &'static str {
+    match network {
+        "ipv4" => "ip4",
+        "ipv6" => "ip6",
+        "onion" => "tor",
+        "i2p" => "i2p",
+        "cjdns" => "cjd",
+        "not_publicly_routable" => "loc",
+        _ => "?",
+    }
 }
 
 #[cfg(test)]
@@ -621,5 +661,17 @@ mod tests {
         assert_eq!((client(""), client_version("")), ("?".to_owned(), "?".to_owned()));
         assert_eq!(kind("block-relay-only"), "block");
         assert_eq!(kind_long("something-new"), "unknown type");
+    }
+
+    /// The client and the network in a few characters.
+    #[test]
+    fn short_names() {
+        assert_eq!(client_short("/Satoshi:31.0.0/"), "31.0");
+        assert_eq!(client_short("/Satoshi:29.1.0/Knots:20250903/"), "K29.1");
+        assert_eq!(client_short("/btcd:0.24.2/"), "btcd");
+        assert_eq!(client_short("/Very Long Client Name:1/"), "VeryLong");
+        assert_eq!(client_short("/客户:1/"), "?");
+        assert_eq!(client_short(""), "?");
+        assert_eq!((network_short("onion"), network_short("x")), ("tor", "?"));
     }
 }

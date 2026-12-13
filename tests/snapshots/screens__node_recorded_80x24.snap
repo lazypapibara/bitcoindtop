@@ -6,11 +6,11 @@ expression: "render(&app, 80, 24)"
 │                                    ││                                        │
 │                                    ││                                        │
 │                                    ││ Net    Reach   In  Out Full Block      │
-│ Version  31.0.0 · /Satoshi:31.0.0/ ││ IPv4   ✓       2    8    6     2       │
+│ Version  31.0.0 · /Satoshi:31.0.0/ ││ IPv4   ✓       2    9    7     2       │
 │ Uptime   node 1d 3h · host 14d 6h  ││ IPv6   ✗       1    0    0     0       │
 │ Chain    main · pruned · 745 GB    ││ onion  ✓       3    2    2     0       │
 │ Disk     ■■■■■■■■■■■■■ 412 GB free ││ I2P    ✗       0    0    0     0       │
-│ Network  active · 6 in 10 out      ││ CJDNS  ✗       0    0    0     0       │
+│ Network  active · 6 in 11 out      ││ CJDNS  ✗       0    0    0     0       │
 │ Latency  4 ms median · 31 ms max   ││ Proxy  127.0.0.1:9050 · onion          │
 │ ▲ This is a pre-release test build ││                                        │
 │                                    ││ Local  demodemodemodem…demo.onion:8333 │

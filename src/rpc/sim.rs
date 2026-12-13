@@ -70,7 +70,7 @@ impl SimulatedNode {
         let now = (self.clock)();
         let since_block = now.saturating_sub(tip_time);
         let mempool = mempool(height, since_block);
-        let peers = peers(now, self.elapsed());
+        let peers = peers(now, self.elapsed(), height, tip_time);
         let inbound = peers.iter().filter(|p| p["inbound"] == json!(true)).count();
         Ok(match method {
             "getblockchaininfo" => json!({
@@ -105,10 +105,14 @@ impl SimulatedNode {
                 "next": {"height": height + 1, "bits": "1701e5ac", "difficulty": DIFFICULTY,
                          "target": "00000000000000000001e5ac0000000000000000000000000000000000000000"}
             }),
-            "getnettotals" => json!({
-                "totalbytesrecv": 120_000 * (self.elapsed() + 86_400), "totalbytessent": 40_000 * (self.elapsed() + 86_400),
-                "timemillis": now * 1000
-            }),
+            "getnettotals" => {
+                let t = self.elapsed() + DAY;
+                json!({
+                    "totalbytesrecv": DOWNLOAD.bytes(t, |_| true),
+                    "totalbytessent": UPLOAD.bytes(t, |_| true),
+                    "timemillis": now * 1000
+                })
+            }
             "getpeerinfo" => Value::Array(peers),
             "getmempoolfeeratediagram" => {
                 let (mut weight, mut fee) = (0_u64, 0.0_f64);
@@ -205,6 +209,97 @@ impl Rpc for SimulatedNode {
     }
 }
 
+/// A day, in seconds: the traffic counters start a day before the first block.
+const DAY: u64 = 86_400;
+/// How often the low rate may burst, seconds.
+const JUMP_EVERY: u64 = 12;
+/// How long each of a block's bands lasts, seconds.
+const BAND_FOR: u64 = 6;
+/// How many bands follow a block, half of them quiet.
+const BANDS: u64 = 14;
+
+/// Traffic in one direction, as a node's sees it: a low rate, a few kB/s, that jumps to a new value
+/// every few seconds, and after each block a minute or so of bands at a much higher rate, as the
+/// block comes in or goes out to peers.
+#[derive(Clone, Copy, Debug)]
+struct Flow {
+    /// The low rate's mean, bytes a second: it jumps between none and twice this.
+    low: u64,
+    /// The rate in a block's bands, from and to, bytes a second.
+    band: (u64, u64),
+    /// Seeds the jumps and the bands, so that each flow has its own.
+    seed: u64,
+}
+
+/// The node's download: a few kB/s, and bands of 60–70 kB/s after a block.
+const DOWNLOAD: Flow = Flow { low: 3_000, band: (60_000, 70_000), seed: 0xd0 };
+/// The node's upload: a few kB/s, and bands of 45–70 kB/s as a block goes out to peers.
+const UPLOAD: Flow = Flow { low: 2_500, band: (45_000, 70_000), seed: 0x0b };
+
+impl Flow {
+    /// The bytes by `t` seconds after a day before the first block, with the bands of the blocks
+    /// found by then for which `takes` holds; never less than at any earlier `t`.
+    fn bytes(&self, t: u64, takes: impl Fn(u64) -> bool) -> u64 {
+        let (blocks, since) = chain_at(t);
+        let bands: u64 = (1..=blocks)
+            .filter(|&block| takes(block))
+            .map(|block| self.bands(block, if block == blocks { since } else { BANDS * BAND_FOR }))
+            .sum();
+        self.low_bytes(t) + bands
+    }
+
+    /// The low rate's bytes by `t`: the mean rate's, plus a part that, every [`JUMP_EVERY`]
+    /// seconds, may burst in one second, as a batch of transactions does, then eases towards the next
+    /// knot. It eases by less than the mean rate a second, so the rate never goes below 0.
+    fn low_bytes(&self, t: u64) -> u64 {
+        // Knots and bursts small enough that easing from the highest burst to the lowest knot over
+        // the rest of a period takes less than the mean rate a second.
+        let most = self.low * (JUMP_EVERY - 1) * 2 / 5;
+        let seed = self.seed.rotate_left(32);
+        let knot = |k: u64| mix(k ^ seed) % (most + 1);
+        let burst = |k: u64| {
+            let draw = mix(k ^ seed ^ 0xb0);
+            if draw.is_multiple_of(3) { draw / 3 % (most + 1) } else { 0 }
+        };
+        let (k, into) = (t / JUMP_EVERY, t % JUMP_EVERY);
+        let (start, next) = (knot(k), knot(k + 1));
+        let peak = start + burst(k);
+        let eased = (into.saturating_sub(1), JUMP_EVERY - 1);
+        let moved = match into {
+            0 => start,
+            _ if peak >= next => peak - (peak - next) * eased.0 / eased.1,
+            _ => peak + (next - peak) * eased.0 / eased.1,
+        };
+        self.low * t + moved
+    }
+
+    /// The bytes of block `block`'s bands in its first `upto` seconds: about half of them quiet, the
+    /// others each at its own rate within [`Flow::band`].
+    fn bands(&self, block: u64, upto: u64) -> u64 {
+        let (from, to) = self.band;
+        (0..BANDS)
+            .map(|i| {
+                let draw = mix(block ^ (i << 40) ^ self.seed);
+                let rate = if draw.is_multiple_of(2) { 0 } else { from + draw / 2 % (to - from + 1) };
+                rate * upto.saturating_sub(i * BAND_FOR).min(BAND_FOR)
+            })
+            .sum()
+    }
+}
+
+/// The blocks found by `t` seconds after a day before the first block, and how long ago the latest
+/// was; none before the first block.
+fn chain_at(t: u64) -> (u64, u64) {
+    let Some(elapsed) = t.checked_sub(DAY) else { return (0, 0) };
+    let (mut blocks, mut time) = (0_u64, 0_u64);
+    // Bounded like the tip: one step per simulated block, at least five minutes apart.
+    while let Some(next) = time.checked_add(block_interval(START_HEIGHT + blocks + 1)).filter(|&n| n <= elapsed) {
+        blocks += 1;
+        time = next;
+    }
+    (blocks, elapsed - time)
+}
+
 /// A well-mixed 64-bit number from `seed` (splitmix64), for repeatable variety.
 fn mix(seed: u64) -> u64 {
     let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -287,67 +382,113 @@ fn tx_shape(height: u64, index: u64) -> (f64, u64) {
     (rate, 140 + mix(index ^ 0x5ee) % 900)
 }
 
-/// The peers at `now`, `elapsed` seconds into the simulation: ten outbound (ids 1–10), six inbound
-/// (11–16), and for the first 30 s of every two minutes a feeler with a new id.
-fn peers(now: u64, elapsed: u64) -> Vec<Value> {
-    let mut peers: Vec<Value> = (1..=16).map(|id| peer(id, now, elapsed)).collect();
-    if elapsed % 120 < 30 {
-        peers.push(peer(100 + elapsed / 120, now, elapsed));
+/// How long a round of short-lived connections lasts, seconds.
+const ROUND: u64 = 360;
+
+/// The short-lived connections of each round: when each connects, seconds into the round, and how
+/// long it stays. Their kinds are in [`passing_kind`].
+const PASSING: [(u64, u64); 6] = [(0, 30), (60, 150), (120, 30), (180, 140), (240, 30), (300, 15)];
+
+/// The peers at `now`, `elapsed` seconds into the simulation, with the tip at `height` found at
+/// `tip_time`: ten outbound (ids 1–10), six inbound (11–16), and in every six-minute round three
+/// feelers, an inbound peer, an outbound one and an address fetch that come and go, each with a new
+/// id, higher than the ones before as a node's are.
+fn peers(now: u64, elapsed: u64, height: u64, tip_time: u64) -> Vec<Value> {
+    let tip = (height, tip_time);
+    let mut peers: Vec<Value> = (1..=16).map(|id| peer(id, now, elapsed, tip)).collect();
+    let (round, into) = (elapsed / ROUND, elapsed % ROUND);
+    for (at, stays) in PASSING {
+        if (at..at + stays).contains(&into) {
+            peers.push(peer(passing_id(round * ROUND + at), now, elapsed, tip));
+        }
     }
     peers
 }
 
+/// The id of the short-lived connection made `start` seconds into the simulation: one a 30 s slot.
+fn passing_id(start: u64) -> u64 {
+    100 + start / 30
+}
+
+/// The connection type of short-lived peer `id`, by when in its round it connected: a feeler, an
+/// inbound peer, an address fetch, or an outbound peer that alternates between full and block relay.
+fn passing_kind(id: u64) -> &'static str {
+    let start = (id - 100) * 30;
+    match start % ROUND {
+        60 => "inbound",
+        180 if (start / ROUND).is_multiple_of(2) => "outbound-full-relay",
+        180 => "block-relay-only",
+        300 => "addr-fetch",
+        _ => "feeler",
+    }
+}
+
 /// Peer `id`: outbound mostly IPv4 on documentation addresses with a few onion, inbound over onion,
 /// IPv4 and IPv6, half on v2. Its counters grow at a rate that swings with time, about its own
-/// average, so the traffic graphs move; they never go back.
-fn peer(id: u64, now: u64, elapsed: u64) -> Value {
-    let (connection_type, inbound) = match id {
-        1..=8 => ("outbound-full-relay", false),
-        9..=10 => ("block-relay-only", false),
-        11..=16 => ("inbound", true),
-        _ => ("feeler", false),
+/// average, so the traffic graphs move; they never go back. Two peers in three that relay
+/// transactions send new ones all the time, the others none lately; one outbound peer in turn sent
+/// the tip, found at `tip.1`, and peer 7 is two blocks behind it.
+fn peer(id: u64, now: u64, elapsed: u64, tip: (u64, u64)) -> Value {
+    let connection_type = match id {
+        1..=8 => "outbound-full-relay",
+        9..=10 => "block-relay-only",
+        11..=16 => "inbound",
+        _ => passing_kind(id),
     };
-    let port = 50_000 + id;
+    let inbound = connection_type == "inbound";
+    // A port of 50000 to 59999, the peer's id while it fits.
+    let port = 50_000 + id % 10_000;
+    // The last part of an address, 1 to 254, the peer's id while it fits.
+    let host = (id + 253) % 254 + 1;
     let (network, addr) = match (inbound, id % 4) {
         // Inbound onion peers arrive through the local Tor proxy.
         (true, 0 | 1) => ("onion", format!("127.0.0.1:{port}")),
-        (true, 2) => ("ipv6", format!("[2001:db8::{id}]:{port}")),
-        (true, _) => ("ipv4", format!("203.0.113.{id}:{port}")),
+        (true, 2) => ("ipv6", format!("[2001:db8::{host}]:{port}")),
+        (true, _) => ("ipv4", format!("203.0.113.{host}:{port}")),
         (false, 0) => {
             ("onion", format!("{}.onion:8333", format!("peer{id:02}").repeat(10).get(..56).unwrap_or_default()))
         }
-        (false, _) => ("ipv4", format!("198.51.100.{id}:8333")),
+        (false, _) => ("ipv4", format!("198.51.100.{host}:8333")),
     };
     let clients = ["/Satoshi:31.0.0/", "/Satoshi:30.2.0/", "/Satoshi:29.1.0/", "/Knots:20251010/"];
-    // Connected 3600·id seconds before the simulation started; a feeler just now.
-    let age = if id > 16 { elapsed % 120 } else { 3600 * id + elapsed };
-    // The rate rises and falls in a triangle between a fifth and nine fifths of `rate`, every 160 s:
-    // the counter is its integral, so it never goes back.
-    let swing = |rate: u64| {
-        let t = age + 13 * id;
-        let (periods, p) = (t / 160, t % 160);
-        let twice_area = periods * 12_800 + if p <= 80 { 160 * p - p * p } else { 6400 + (p - 80) * (p - 80) };
-        rate * age / 5 + rate * twice_area / 100
+    // Connected 3600·id seconds before the simulation started; a short-lived peer in its slot.
+    let age = if id > 16 { elapsed.saturating_sub((id - 100) * 30) } else { 3600 * id + elapsed };
+    // A few hundred bytes a second that jump about; the peer that sends a block brings its bands in,
+    // and one peer in five takes a share of its bands out. The counters start at the connection.
+    let (recv_low, sent_low) =
+        if inbound { (100 * (id % 5 + 1), 250 * (id % 3 + 1)) } else { (250 * (id % 5 + 1), 100 * (id % 3 + 1)) };
+    let recv = Flow { low: recv_low, band: (55_000, 65_000), seed: id << 1 };
+    let sent = Flow { low: sent_low, band: (8_000, 14_000), seed: id << 1 | 1 };
+    let (t, connected) = (elapsed + DAY, (elapsed + DAY).saturating_sub(age));
+    let sends_block = |block: u64| block % 10 + 1 == id;
+    let shares_block = |block: u64| (block + id).is_multiple_of(5);
+    let bytesrecv = recv.bytes(t, sends_block) - recv.bytes(connected, sends_block);
+    let bytessent = sent.bytes(t, shares_block) - sent.bytes(connected, shares_block);
+    let (height, tip_time) = tip;
+    let last_transaction = match connection_type {
+        "block-relay-only" => 0,
+        _ if id.is_multiple_of(3) => now - 600 - now % 600,
+        _ => now - id % 3,
     };
-    let (recv_rate, sent_rate) = if inbound {
-        (1_500 * (id % 5 + 1), 6_000 * (id % 3 + 1))
+    let last_block = if id == height.saturating_sub(START_HEIGHT) % 10 + 1 {
+        tip_time
     } else {
-        (4_000 * (id % 5 + 1), 1_500 * (id % 3 + 1))
+        tip_time.saturating_sub(600 + 60 * id)
     };
-    let (bytesrecv, bytessent) = (swing(recv_rate), swing(sent_rate));
+    let synced = if id == 7 { height.saturating_sub(2) } else { height };
     json!({
         "id": id, "addr": addr, "addrbind": format!("192.0.2.1:{}", if inbound { 8333 } else { port }), "network": network,
         "inbound": inbound, "connection_type": connection_type,
         "transport_protocol_type": if id.is_multiple_of(2) { "v2" } else { "v1" },
-        "session_id": if id.is_multiple_of(2) { format!("{id:02x}").repeat(32) } else { String::new() },
+        "session_id": if id.is_multiple_of(2) { format!("{:02x}", id % 256).repeat(32) } else { String::new() },
         "subver": clients.get(usize::try_from(id % 4).unwrap_or(0)).copied().unwrap_or(""),
         "version": 70016, "services": "0000000000000c09", "servicesnames": ["NETWORK", "WITNESS", "NETWORK_LIMITED", "P2P_V2"],
         "relaytxes": connection_type != "block-relay-only", "lastsend": now - 1, "lastrecv": now - 1,
-        "last_transaction": now - 30, "last_block": now - 600,
+        "last_transaction": last_transaction, "last_block": last_block,
         "bytessent": bytessent, "bytesrecv": bytesrecv, "conntime": now - age, "timeoffset": 0,
         "pingtime": 0.05 * (id % 10 + 1) as f64, "minping": 0.04 * (id % 10 + 1) as f64,
         "pingwait": if id == 5 { json!(0.3) } else { Value::Null },
-        "synced_headers": START_HEIGHT, "synced_blocks": START_HEIGHT,
+        "synced_headers": synced, "synced_blocks": synced,
         "presynced_headers": -1, "inflight": [], "addr_relay_enabled": connection_type != "block-relay-only",
         "addr_processed": 100 * id, "addr_rate_limited": 0, "permissions": if id == 11 { json!(["noban"]) } else { json!([]) },
         "minfeefilter": 1e-5, "bip152_hb_to": id == 1, "bip152_hb_from": false, "mapped_as": 64_496 + id % 3,
@@ -389,7 +530,7 @@ mod tests {
         node.request(&GetMempoolInfo).unwrap();
         node.request(&GetMiningInfo).unwrap();
         node.request(&GetNetTotals).unwrap();
-        // Sixteen, and a feeler at the start of every two minutes.
+        // Sixteen, and a feeler at the start of every round.
         assert_eq!(node.request(&GetPeerInfo).unwrap().0.len(), 17);
         node.request(&GetMempoolFeeRateDiagram).unwrap();
         node.request(&EstimateSmartFee { target: 2 }).unwrap();
@@ -442,10 +583,42 @@ mod tests {
                 assert!(b.bytesrecv >= a.bytesrecv && b.bytessent >= a.bytessent, "peer {} at {s}", a.id);
             }
         }
+        // Addresses stay valid as ids grow past what an address part or a port holds: after five
+        // weeks, with inbound and outbound peers passing.
+        for peer in at(3_000_070).request(&GetPeerInfo).unwrap().0 {
+            for address in [Some(peer.addr.as_str()), peer.addrbind.as_deref()].into_iter().flatten() {
+                if !address.contains(".onion") {
+                    assert!(address.parse::<std::net::SocketAddr>().is_ok(), "{address}");
+                }
+            }
+        }
         assert_eq!(at(0).request(&ListBanned).unwrap().0.len(), 1);
     }
 
     /// Each block is credited to a known pool through its coinbase tag.
+    /// The node's traffic never goes back; most of the time it is a few kB/s that jump about, and
+    /// after each block come bands of 60–70 kB/s in, and up to 70 kB/s out.
+    #[test]
+    fn traffic_moves() {
+        let (start, minutes) = (2 * 3600_u64, 30_u64);
+        let totals: Vec<(u64, u64)> = (0..=minutes * 60)
+            .map(|s| {
+                let t = SimulatedNode::at(start + s).request(&GetNetTotals).unwrap();
+                (t.totalbytesrecv, t.totalbytessent)
+            })
+            .collect();
+        // A counter going back would fail the subtraction.
+        let rates: Vec<(u64, u64)> = totals.windows(2).map(|w| (w[1].0 - w[0].0, w[1].1 - w[0].1)).collect();
+        let share = |test: &dyn Fn(&(u64, u64)) -> bool| rates.iter().filter(|r| test(r)).count() * 100 / rates.len();
+        assert!(share(&|r| r.0 < 7_000 && r.1 < 6_000) > 60);
+        assert!(share(&|r| (60_000..=76_000).contains(&r.0)) > 5);
+        assert!(share(&|r| (45_000..=75_000).contains(&r.1)) > 5);
+        assert!(rates.iter().all(|r| r.0 <= 76_000 && r.1 <= 75_000));
+        // The low rate jumps: consecutive quiet seconds differ.
+        let distinct: std::collections::BTreeSet<u64> = rates.iter().filter(|r| r.0 < 7_000).map(|r| r.0).collect();
+        assert!(distinct.len() > 50);
+    }
+
     #[test]
     fn coinbases_name_pools() {
         let node = SimulatedNode::at(2 * 3600);

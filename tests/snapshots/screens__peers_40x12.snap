@@ -3,7 +3,7 @@ source: tests/screens.rs
 expression: "render(&app, width, height)"
 ---
 ╭─┐Peers┌─────────────────┐x extended┌─╮
-│ 16 peers · out 10 · in 6 · v2 8      │
+│ 17 peers · out 11 · in 6 · v2 9      │
 ╰──────────────────────────────────────╯
 ╭─┐Connected┌─────────┐s sort: ping ↑┌─╮
 │     ID Net   Address       Ping  Age │

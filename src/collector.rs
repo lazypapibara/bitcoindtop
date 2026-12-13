@@ -172,6 +172,9 @@ pub struct Overview {
     pub mining: Option<MiningInfo>,
     /// The tip block.
     pub last_block: Option<LastBlock>,
+    /// When the tip last moved to a new block, seconds since 1970; not at the first read, nor
+    /// during the initial download, when blocks come by the thousand.
+    pub new_block_at: Option<u64>,
     /// The recent blocks, newest first: the tip always, older ones read while the Blocks
     /// screen is open. Shared, since every update carries it and it changes once a block.
     pub blocks: Arc<blocks::Recent>,
@@ -485,6 +488,9 @@ impl<R: Rpc> Collector<R> {
                 (Some((from, old)), Some(_)) if !initial_download => Some((*from, self.moved(*from, old, height))),
                 _ => None,
             };
+            if moved.is_some() {
+                self.overview.new_block_at = Some(unix);
+            }
             self.per_block(height, &hash, tip_time);
             if let Some((from, moved)) = moved {
                 let found = events::new_tip(from, height, moved, &self.overview.blocks);
@@ -1102,6 +1108,24 @@ mod tests {
         assert_eq!(overview.updated, Some(clock.load(Ordering::SeqCst)));
         assert!(!overview.failing);
         assert_eq!(overview.failures, 0);
+    }
+
+    /// A new tip is timed when it is read, but not the one found by the first read.
+    #[test]
+    fn new_block_timed() {
+        let (mut collector, clock, _) = collector();
+        run(&mut collector, &clock, 0, 1);
+        assert_eq!(collector.overview().new_block_at, None);
+        let first = collector.overview().chain.as_ref().map(|c| c.blocks);
+        let mut s = 1;
+        while collector.overview().chain.as_ref().map(|c| c.blocks) == first && s < 3600 {
+            run(&mut collector, &clock, s, 1);
+            s += 1;
+        }
+        assert!(s < 3600, "no block in an hour");
+        assert_eq!(collector.overview().new_block_at, Some(clock.load(Ordering::SeqCst)));
+        run(&mut collector, &clock, s, 30);
+        assert!(collector.overview().new_block_at < Some(clock.load(Ordering::SeqCst)));
     }
 
     /// In steady state on the overview, fewer calls a minute than the original's 672 (5

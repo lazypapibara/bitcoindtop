@@ -29,7 +29,8 @@ use ratatui::widgets::Paragraph;
 
 use super::app::App;
 use super::common::{
-    Ctx, FRAME, dot, fg, fit, kv, l, network_color, network_name, none, points, put, rows, scaled, steady, v, whole,
+    Ctx, FRAME, PEER_TRAFFIC, dot, fg, fit, kv, l, network_color, network_name, none, points, put, rows, steady, v,
+    whole,
 };
 use super::layout::{self, Need, Width};
 use super::theme::Theme;
@@ -534,7 +535,7 @@ fn cell(ctx: &Ctx<'_>, col: Col, peer: &PeerInfo, width: usize) -> Vec<Span<'sta
 
 /// A peer's traffic, received and sent together, over its last 40 readings, about two and a half
 /// minutes at the default interval, as [`SPARK`]
-/// cells scaled to its own peak; the newest on the right.
+/// cells on the peers' common scale, so rows compare; the newest on the right.
 fn sparkline(ctx: &Ctx<'_>, id: u64) -> Vec<Span<'static>> {
     let Some(traffic) = list(ctx).and_then(|list| list.traffic(id)) else { return Vec::new() };
     // Two points a cell, as the trail draws them, a point for each reading: the peers are read
@@ -543,7 +544,7 @@ fn sparkline(ctx: &Ctx<'_>, id: u64) -> Vec<Span<'static>> {
     let received = points(ctx, traffic.received(), every, SPARK * 2);
     let sent = points(ctx, traffic.sent(), every, SPARK * 2);
     let total: Vec<f64> = received.iter().zip(&sent).map(|(r, s)| r + s).collect();
-    widgets::trail(&scaled(&total, peak(&total)), SPARK, &ctx.theme.download_graph, ctx.symbols)
+    widgets::trail(&PEER_TRAFFIC.fractions(&total, peak(&total), 1), SPARK, &ctx.theme.download_graph, ctx.symbols)
 }
 
 /// The table of peers in `sorted` order, the selected row marked and kept in view.
@@ -1053,7 +1054,7 @@ fn traffic(ctx: &Ctx<'_>, peer: &PeerInfo, width: usize, rows: usize) -> Vec<Lin
         let top = peak(&down).max(peak(&up));
         let up_rows = graph_rows / 2;
         lines.extend(widgets::graph(
-            &scaled(&down, top),
+            &PEER_TRAFFIC.fractions(&down, top, graph_rows - up_rows),
             width,
             graph_rows - up_rows,
             &ctx.theme.download_graph,
@@ -1061,7 +1062,7 @@ fn traffic(ctx: &Ctx<'_>, peer: &PeerInfo, width: usize, rows: usize) -> Vec<Lin
             ctx.symbols,
         ));
         lines.extend(widgets::graph(
-            &scaled(&up, top),
+            &PEER_TRAFFIC.fractions(&up, top, up_rows),
             width,
             up_rows,
             &ctx.theme.upload_graph,
