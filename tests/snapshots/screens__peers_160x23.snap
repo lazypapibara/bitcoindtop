@@ -22,6 +22,6 @@ expression: "render(&app, width, height)"
 │     15 in     ipv4  203.0.113.15                 Knots:20251010   300  6.2M   17M  18h    ⣶⣶⣦⣤⣶⣧⣴⣤⣴⣶⣤⣦⣼⣶⣇⣠⣶⣦⣼⣤ ││ BIP152   hb to no · from no                │
 │      6 full   ipv4  198.51.100.6                 Satoshi:29.1.0   350   21M  4.5M   9h v2 ⣶⣶⣦⣼⣤⣧⣤⣤⣤⣴⣤⣴⣶⣤⣤⣼⣤⣴⣦⣤ ││ Addr     1,000 processed · 0 limited       │
 │     16 in     onion (inbound onion)              Satoshi:31.0.0   350   13M   34M  19h v2 ⣼⣤⣤⣼⣤⣦⣤⣤⣤⣤⣶⣦⣤⣤⣴⣶⣤⣤⣤⣶ ││ Services NETWORK WITNESS NETWORK_LIMITED   │
-│    466 full   ipv4  198.51.100.466               Satoshi:29.1.0   350   58K   23K   2m v2 ⠀⠀⠀⠀⠀⢠⣤⣀⣤⣼⣀⣤⣴⣤⣦⣤⣤⣦⣤⣤ ││          P2P_V2                            │
+│    466 full   ipv4  198.51.100.212               Satoshi:29.1.0   350   58K   23K   2m v2 ⠀⠀⠀⠀⠀⢠⣤⣀⣤⣼⣀⣤⣴⣤⣦⣤⣤⣦⣤⣤ ││          P2P_V2                            │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────╯
   1 Overview    2 Peers    3 Mempool    4 Blocks    5 Node    6 Events     $69,559 <1m ago · Core 31.0.0 · mainnet · - 2000ms + · ▲ 2 · L log · ? help · q quit

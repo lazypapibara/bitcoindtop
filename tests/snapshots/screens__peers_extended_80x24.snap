@@ -21,7 +21,7 @@ expression: "render(&app, width, height)"
 │     15 in    ipv4  203.0.113.15                             /Knots:20251010/ │
 │      6 full  ipv4  198.51.100.6                             /Satoshi:29.1.0/ │
 │     16 in    onion (inbound onion)                          /Satoshi:31.0.0/ │
-│    466 full  ipv4  198.51.100.466                           /Satoshi:29.1.0/ │
+│    466 full  ipv4  198.51.100.212                           /Satoshi:29.1.0/ │
 │      7 full  ipv4  198.51.100.7                             /Knots:20251010/ │
 │      8 full  onion peer08peer08peer0…08peer08peer08pe.onion /Satoshi:31.0.0/ │
 ╰──────────────────────────────────────────────────────────────────────────────╯

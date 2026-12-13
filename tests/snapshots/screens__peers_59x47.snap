@@ -20,7 +20,7 @@ expression: "render(&app, width, height)"
 │     15 in     ipv4  203.0.113.15 20251010   300  18h    │
 │      6 full   ipv4  198.51.100.6 29.1.0     350   9h v2 │
 │     16 in     onion (onion)      31.0.0     350  19h v2 │
-│    466 full   ipv4  198.51…0.466 29.1.0     350   2m v2 │
+│    466 full   ipv4  198.51…0.212 29.1.0     350   2m v2 │
 │      7 full   ipv4  198.51.100.7 20251010   400  10h    │
 │      8 full   onion peer08…onion 31.0.0     450  11h v2 │
 │      9 block  ipv4  198.51.100.9 30.2.0     500  12h    │

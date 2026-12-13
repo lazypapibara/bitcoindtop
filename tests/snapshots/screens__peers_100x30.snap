@@ -21,7 +21,7 @@ expression: "render(&app, width, height)"
 │     15 in     ipv4  203.0.113.15                        Knots:20251010   300  6.2M   17M  18h    │
 │      6 full   ipv4  198.51.100.6                        Satoshi:29.1.0   350   21M  4.5M   9h v2 │
 │     16 in     onion (inbound onion)                     Satoshi:31.0.0   350   13M   34M  19h v2 │
-│    466 full   ipv4  198.51.100.466                      Satoshi:29.1.0   350   58K   23K   2m v2 │
+│    466 full   ipv4  198.51.100.212                      Satoshi:29.1.0   350   58K   23K   2m v2 │
 │      7 full   ipv4  198.51.100.7                        Knots:20251010   400   31M  8.7M  10h    │
 │      8 full   onion peer08peer08pe…peer08peer08pe.onion Satoshi:31.0.0   450   45M   13M  11h v2 │
 │      9 block  ipv4  198.51.100.9                        Satoshi:30.2.0   500   56M  5.8M  12h    │

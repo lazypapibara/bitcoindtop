@@ -22,7 +22,7 @@ expression: "render(&app, width, height)"
 │     15 in    ipv4  203.0.113.15                             /Knots:20251010/ 70016  300 240    – 6.2M  17M 18h   4s   4s   30m   15m     0s 900,018 900,018  │
 │      6 full  ipv4  198.51.100.6                             /Satoshi:29.1.0/ 70016  350 280    –  21M 4.5M  9h   4s   4s   21m   15m     0s 900,018 900,018  │
 │     16 in    onion (inbound onion)                          /Satoshi:31.0.0/ 70016  350 280    –  13M  34M 19h   4s   4s   31m    4s     0s 900,018 900,018  │
-│    466 full  ipv4  198.51.100.466                           /Satoshi:29.1.0/ 70016  350 280    –  58K  23K  2m   4s   4s    8h    4s     0s 900,018 900,018  │
+│    466 full  ipv4  198.51.100.212                           /Satoshi:29.1.0/ 70016  350 280    –  58K  23K  2m   4s   4s    8h    4s     0s 900,018 900,018  │
 │      7 full  ipv4  198.51.100.7                             /Knots:20251010/ 70016  400 320    –  31M 8.7M 10h   4s   4s   22m    4s     0s 900,016 900,016  │
 │      8 full  onion peer08peer08peer0…08peer08peer08pe.onion /Satoshi:31.0.0/ 70016  450 360    –  45M  13M 11h   4s   4s   23m    5s     0s 900,018 900,018  │
 │      9 block ipv4  198.51.100.9                             /Satoshi:30.2.0/ 70016  500 400    –  56M 5.8M 12h   4s   4s    5m never     0s 900,018 900,018  │
