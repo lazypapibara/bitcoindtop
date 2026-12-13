@@ -321,14 +321,15 @@ impl Logger {
 
     /// Like [`Logger::log`] for a message already masked, but gives up instead of waiting if another
     /// record is being written. Used by the panic hook, which may run in the thread that holds the
-    /// lock.
+    /// lock. Nothing is throttled: a backtrace's repeated lines, as in a recursion, are all written,
+    /// and the process may end before a summary would be.
     fn try_log(&self, level: Level, target: &str, masked: &str) {
         let mut state = match self.state.try_lock() {
             Ok(state) => state,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return,
         };
-        self.write_record(&mut state, level, target, masked, Instant::now(), SystemTime::now());
+        Self::write_line(&mut state, level, target, masked, SystemTime::now());
     }
 
     /// Whether writing has failed and stopped.
@@ -569,6 +570,20 @@ mod tests {
         assert!(lines[0].contains(" WARN [") && lines[0].ends_with("] t: getnettotals failed"), "{}", lines[0]);
         assert!(lines[1].contains("getnettotals failed … repeated 11 times in the last 61 s"), "{}", lines[1]);
         assert!(lines[2].ends_with("t: other"));
+    }
+
+    /// The panic hook's records aren't throttled: a backtrace's repeated lines are all written.
+    #[test]
+    fn crash_records_unthrottled() {
+        let dir = TempDir::new("crash-lines");
+        let logger = logger_in(&dir);
+        for _ in 0..5 {
+            logger.try_log(Level::Error, "bitcoindtop::crash", "backtrace: recurse");
+        }
+        assert_eq!(logger.finish(), None);
+        let lines = lines(&dir);
+        assert_eq!(lines.len(), 5, "{lines:#?}");
+        assert!(lines.iter().all(|line| line.ends_with("backtrace: recurse")));
     }
 
     /// Whatever is still throttled is summarised by `finish`.
