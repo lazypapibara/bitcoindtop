@@ -245,14 +245,20 @@ fn cookie_created_later() {
     client.call("uptime", json!([])).unwrap();
 }
 
-/// A refused password falls back to the cookie (`test_rejected_password_falls_back_to_cookie`).
+/// A refused password is an error, even on this machine with a cookie the node would take: the
+/// cookie has every right on the node, and the user is the one `rpcwhitelist` limits.
 #[test]
-fn password_falls_back_to_cookie() {
+fn password_never_falls_back_to_cookie() {
     let dir = TempDir::new("rpc-fallback");
     write_cookie(&dir.path().join(".cookie"), "__cookie__:abc");
     let node = FakeNode::new("__cookie__:abc", answer_ok);
     let client = client(&node, &dir, Some(("alice", "wrong")));
-    client.call("uptime", json!([])).unwrap();
+    let error = client.call("uptime", json!([])).unwrap_err();
+    assert!(matches!(error, RpcError::Unauthorized { cookie_used: false, password: true, .. }), "{error:?}");
+    assert!(error.to_string().contains("refused the user and password"), "{error}");
+    assert_eq!(node.calls.get(), 1);
+    let last = String::from_utf8_lossy(&node.last_request.borrow()).into_owned();
+    assert!(!last.contains("X19jb29raWVfXzphYmM"), "{last}");
 }
 
 /// The cookie never leaves this machine: a node elsewhere gets no cookie, neither at first nor after
@@ -264,11 +270,12 @@ fn cookie_stays_local() {
     let node = FakeNode::new("__cookie__:abc", answer_ok);
     let client = client_at(&node, &dir, Some(("alice", "wrong")), false);
     let error = client.call("uptime", json!([])).unwrap_err();
-    assert!(matches!(error, RpcError::Unauthorized { cookie_used: false, .. }));
-    assert!(error.to_string().contains("--rpc-user and BITCOIN_RPC_PASSWORD"), "{error}");
+    assert!(matches!(error, RpcError::Unauthorized { cookie_used: false, password: true, .. }));
     assert_eq!(node.calls.get(), 1);
     let client = client_at(&node, &dir, None, false);
-    assert!(client.call("uptime", json!([])).is_err());
+    let error = client.call("uptime", json!([])).unwrap_err();
+    assert!(matches!(error, RpcError::Unauthorized { cookie_used: false, password: false, .. }));
+    assert!(error.to_string().contains("--rpc-user and BITCOIN_RPC_PASSWORD"), "{error}");
     let last = String::from_utf8_lossy(&node.last_request.borrow()).into_owned();
     assert!(!last.contains("X19jb29raWVfXzphYmM") && !last.contains("Authorization"), "{last}");
 }
