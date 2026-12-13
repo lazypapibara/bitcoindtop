@@ -157,7 +157,7 @@ The default theme, `terminal`, uses your terminal's own colours, so it matches w
 
 ## Resource use
 
-Measured on a Raspberry Pi 4 at the default intervals: a 2.5 MB binary, about 4 MiB resident, about 0.8 % of one core with the overview open in a 160×48 window and 1.3 % on the Mempool screen, and 12–17 ms to the first frame. bitcoindtop reads only what the screen shows, and draws a frame only when something on it changes.
+Measured on a Raspberry Pi 4 at the default intervals: a 2.6 MB binary, about 4 MiB resident, about 0.7 % of one core with the overview open in a 160×48 window and 1.6 % on the Mempool screen, and 13–16 ms to the first frame. bitcoindtop reads only what the screen shows, and draws a frame only when something on it changes.
 
 ## Security
 
