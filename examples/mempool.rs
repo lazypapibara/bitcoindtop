@@ -22,7 +22,7 @@ use bitcoindtop::net::connector::{Connector, Endpoints};
 use bitcoindtop::node;
 use bitcoindtop::rpc;
 use bitcoindtop::rpc::types::Call;
-use bitcoindtop::rpc::types::{GetBlockTemplate, GetMempoolFeeRateDiagram, GetMempoolInfo};
+use bitcoindtop::rpc::types::{GetBlockTemplate, GetMempoolFeeRateDiagram, GetMempoolInfo, Limited};
 
 /// The process's peak resident memory so far, in KiB, from `/proc/self/status`.
 fn peak_kib() -> Option<u64> {
@@ -67,7 +67,7 @@ fn main() -> ExitCode {
 
     let started = Instant::now();
     match client.request(&GetMempoolFeeRateDiagram) {
-        Ok(diagram) => line(format!(
+        Ok(Limited(diagram)) => line(format!(
             "getmempoolfeeratediagram: {} points, {} projected blocks, in {} ms",
             diagram.len(),
             projected::blocks(&diagram, 8).len(),

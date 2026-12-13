@@ -68,7 +68,7 @@ pub fn btc_to_sats(btc: f64) -> u64 {
 
 /// An `estimatesmartfee` result in sat/vB, or `None` when it has no estimate (BTC/kvB × 10⁵).
 pub fn estimate_sats_per_vbyte(estimate: &SmartFee) -> Option<f64> {
-    if !estimate.errors.is_empty() {
+    if !estimate.errors.0.is_empty() {
         return None;
     }
     estimate.feerate.map(|rate| rate * 100_000.0)
@@ -97,7 +97,7 @@ pub struct BlockProjection {
 /// The next block as `getblocktemplate` proposes it.
 pub fn project_from_template(template: &BlockTemplate) -> BlockProjection {
     let mut projection = BlockProjection::default();
-    for tx in &template.transactions {
+    for tx in &template.transactions.0 {
         let vbytes = tx.weight / 4;
         projection.transactions.push(ProjectedTx { fee_rate: tx.fee as f64 / vbytes.max(1) as f64, vbytes });
         projection.vbytes = projection.vbytes.saturating_add(vbytes);
@@ -197,7 +197,7 @@ mod tests {
         let template: BlockTemplate =
             serde_json::from_value(json!({"height": 1, "previousblockhash": "0".repeat(64), "curtime": 1,
             "bits": "b", "coinbasevalue": 1, "weightlimit": 4_000_000,
-            "transactions": [{"txid": "a", "fee": 1250, "weight": 1000, "depends": []}]}))
+            "transactions": [{"txid": "a".repeat(64), "fee": 1250, "weight": 1000, "depends": []}]}))
             .unwrap();
         let projection = project_from_template(&template);
         assert_eq!((projection.transactions.len(), projection.vbytes), (1, 250));

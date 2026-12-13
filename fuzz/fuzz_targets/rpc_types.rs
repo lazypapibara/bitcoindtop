@@ -23,6 +23,8 @@ fuzz_target!(|data: &[u8]| {
     try_read::<GetBestBlockHash>(&value);
     try_read::<GetBlockHash>(&value);
     try_read::<GetBlockTemplate>(&value);
+    try_read::<GetMempoolFeeRateDiagram>(&value);
+    try_read::<EstimateSmartFee>(&value);
     try_read::<GetBlock>(&value);
     try_read::<GetBlockStats>(&value);
     try_read::<GetIndexInfo>(&value);

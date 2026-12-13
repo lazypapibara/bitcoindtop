@@ -77,7 +77,7 @@ pub fn summary<R: Rpc>(rpc: &R, now: u64, demo: Option<Currency>) -> Result<Stri
             mempool.mempoolminfee * 100_000.0
         ),
     );
-    let bands = projected::bands(&rpc.request(&GetMempoolFeeRateDiagram)?);
+    let bands = projected::bands(&rpc.request(&GetMempoolFeeRateDiagram)?.0);
     let bands: Vec<String> = (0..fees::FEE_BANDS.len())
         .rev()
         .filter_map(|i| {

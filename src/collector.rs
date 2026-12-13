@@ -872,7 +872,7 @@ impl<R: Rpc> Collector<R> {
             return false;
         }
         match self.rpc.request(&GetMempoolFeeRateDiagram) {
-            Ok(diagram) => {
+            Ok(Limited(diagram)) => {
                 self.overview.projection = Arc::new(projected::Projection::of(&diagram));
                 self.overview.diagram = Arc::new(diagram);
             }
