@@ -133,6 +133,27 @@ fn every_size() {
     }
 }
 
+/// The overview's star: a dot for every peer on it at every size it is drawn whole, none covered by
+/// a label or a line; at the largest size every connected peer has its id beside it.
+#[test]
+fn star_dots() {
+    let app = live(Screen::Overview);
+    let star = app.overview.as_ref().unwrap().peer_list.star();
+    let connected = star.points().values().filter(|p| p.gone.is_none()).count();
+    let gone = star.points().len() - connected;
+    assert!(connected >= 16 && gone >= 1, "{connected} connected, {gone} gone");
+    for (width, height) in [(80, 24), (100, 30), (120, 40), (160, 48), (240, 67)] {
+        let text = render(&app, width, height);
+        let legend = usize::from(text.contains("● full"));
+        assert_eq!(text.matches('●').count(), connected + 5 * legend, "{width}x{height}\n{text}");
+        assert_eq!(text.matches('○').count(), gone + legend, "{width}x{height}\n{text}");
+    }
+    let text = render(&app, 240, 67);
+    for (id, _) in star.points().iter().filter(|(_, p)| p.gone.is_none()) {
+        assert!(text.contains(&format!("#{id}")), "#{id}\n{text}");
+    }
+}
+
 /// The Mempool screen at every size, with data: five minutes open, so the template has been read.
 #[test]
 fn mempool_every_size() {
@@ -547,7 +568,6 @@ fn space_by_content() {
                 ("│ Top ", "Knots:20251010 ×4"),
                 ("│ Proxy ", "127.0.0.1:9050 · onion"),
                 ("│ Min fee ", "sat/vB · not full"),
-                ("│ Last ", "Foundry USA"),
             ],
         ),
         (
@@ -691,8 +711,8 @@ fn node_unreachable() {
 }
 
 /// A frame says whether it shows an age in seconds, so the next second needs one too: the
-/// overview where its three rows fit doesn't, nor do the Mempool, Blocks, Node and Events screens;
-/// the strip, the peers, late data and, in its first minute, the last block's age in small windows do.
+/// overview doesn't once the last block is a minute old, nor do the Mempool, Blocks, Node and Events
+/// screens; the strip, the peers, late data and, in its first minute, the last block's age do.
 #[test]
 fn ticking_frames() {
     let ticks = |app: &App, width, height| {
@@ -702,7 +722,7 @@ fn ticking_frames() {
     let overview = live(Screen::Overview);
     assert!(!ticks(&overview, 160, 48) && !ticks(&overview, 80, 24));
     assert!(ticks(&overview, 120, 4), "the strip's time since the last block");
-    // Small windows show the last block's age: in seconds, and drawn every second, only in its
+    // The star's centre shows the last block's age: in seconds, and drawn every second, only in its
     // first minute.
     let found = overview.overview.as_ref().and_then(|o| o.last_block.as_ref()).map(|b| b.stats.time);
     let mut young = live(Screen::Overview);

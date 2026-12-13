@@ -70,7 +70,7 @@ impl SimulatedNode {
         let now = (self.clock)();
         let since_block = now.saturating_sub(tip_time);
         let mempool = mempool(height, since_block);
-        let peers = peers(now, self.elapsed());
+        let peers = peers(now, self.elapsed(), height, tip_time);
         let inbound = peers.iter().filter(|p| p["inbound"] == json!(true)).count();
         Ok(match method {
             "getblockchaininfo" => json!({
@@ -287,20 +287,24 @@ fn tx_shape(height: u64, index: u64) -> (f64, u64) {
     (rate, 140 + mix(index ^ 0x5ee) % 900)
 }
 
-/// The peers at `now`, `elapsed` seconds into the simulation: ten outbound (ids 1–10), six inbound
-/// (11–16), and for the first 30 s of every two minutes a feeler with a new id.
-fn peers(now: u64, elapsed: u64) -> Vec<Value> {
-    let mut peers: Vec<Value> = (1..=16).map(|id| peer(id, now, elapsed)).collect();
+/// The peers at `now`, `elapsed` seconds into the simulation, with the tip at `height` found at
+/// `tip_time`: ten outbound (ids 1–10), six inbound (11–16), and for the first 30 s of every two
+/// minutes a feeler with a new id.
+fn peers(now: u64, elapsed: u64, height: u64, tip_time: u64) -> Vec<Value> {
+    let tip = (height, tip_time);
+    let mut peers: Vec<Value> = (1..=16).map(|id| peer(id, now, elapsed, tip)).collect();
     if elapsed % 120 < 30 {
-        peers.push(peer(100 + elapsed / 120, now, elapsed));
+        peers.push(peer(100 + elapsed / 120, now, elapsed, tip));
     }
     peers
 }
 
 /// Peer `id`: outbound mostly IPv4 on documentation addresses with a few onion, inbound over onion,
 /// IPv4 and IPv6, half on v2. Its counters grow at a rate that swings with time, about its own
-/// average, so the traffic graphs move; they never go back.
-fn peer(id: u64, now: u64, elapsed: u64) -> Value {
+/// average, so the traffic graphs move; they never go back. Two peers in three that relay
+/// transactions send new ones all the time, the others none lately; one outbound peer in turn sent
+/// the tip, found at `tip.1`, and peer 7 is two blocks behind it.
+fn peer(id: u64, now: u64, elapsed: u64, tip: (u64, u64)) -> Value {
     let (connection_type, inbound) = match id {
         1..=8 => ("outbound-full-relay", false),
         9..=10 => ("block-relay-only", false),
@@ -335,6 +339,18 @@ fn peer(id: u64, now: u64, elapsed: u64) -> Value {
         (4_000 * (id % 5 + 1), 1_500 * (id % 3 + 1))
     };
     let (bytesrecv, bytessent) = (swing(recv_rate), swing(sent_rate));
+    let (height, tip_time) = tip;
+    let last_transaction = match connection_type {
+        "block-relay-only" => 0,
+        _ if id.is_multiple_of(3) => now - 600 - now % 600,
+        _ => now - id % 3,
+    };
+    let last_block = if id == height.saturating_sub(START_HEIGHT) % 10 + 1 {
+        tip_time
+    } else {
+        tip_time.saturating_sub(600 + 60 * id)
+    };
+    let synced = if id == 7 { height.saturating_sub(2) } else { height };
     json!({
         "id": id, "addr": addr, "addrbind": format!("192.0.2.1:{}", if inbound { 8333 } else { port }), "network": network,
         "inbound": inbound, "connection_type": connection_type,
@@ -343,11 +359,11 @@ fn peer(id: u64, now: u64, elapsed: u64) -> Value {
         "subver": clients.get(usize::try_from(id % 4).unwrap_or(0)).copied().unwrap_or(""),
         "version": 70016, "services": "0000000000000c09", "servicesnames": ["NETWORK", "WITNESS", "NETWORK_LIMITED", "P2P_V2"],
         "relaytxes": connection_type != "block-relay-only", "lastsend": now - 1, "lastrecv": now - 1,
-        "last_transaction": now - 30, "last_block": now - 600,
+        "last_transaction": last_transaction, "last_block": last_block,
         "bytessent": bytessent, "bytesrecv": bytesrecv, "conntime": now - age, "timeoffset": 0,
         "pingtime": 0.05 * (id % 10 + 1) as f64, "minping": 0.04 * (id % 10 + 1) as f64,
         "pingwait": if id == 5 { json!(0.3) } else { Value::Null },
-        "synced_headers": START_HEIGHT, "synced_blocks": START_HEIGHT,
+        "synced_headers": synced, "synced_blocks": synced,
         "presynced_headers": -1, "inflight": [], "addr_relay_enabled": connection_type != "block-relay-only",
         "addr_processed": 100 * id, "addr_rate_limited": 0, "permissions": if id == 11 { json!(["noban"]) } else { json!([]) },
         "minfeefilter": 1e-5, "bip152_hb_to": id == 1, "bip152_hb_from": false, "mapped_as": 64_496 + id % 3,

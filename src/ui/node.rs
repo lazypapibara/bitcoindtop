@@ -460,13 +460,16 @@ fn local_address(ctx: &Ctx<'_>, address: &str, port: u16, width: usize) -> Strin
 
 /// Each network's reachability and peers, inbound, outbound and of those full-relay and
 /// block-relay-only, with whether it is limited where there is room; then each proxy with its
-/// networks, and the local addresses in the narrower layouts.
+/// networks, and the local addresses in the narrower layouts. Under 33 columns the reachability
+/// shows as a faint name for networks that can't be reached, and proxies show only whole.
 fn networks(ctx: &Ctx<'_>, width: usize, wide: bool) -> Vec<Line<'static>> {
     let overview = ctx.app.overview.as_deref();
     let Some(n) = overview.and_then(|o| o.network.as_ref()) else { return waiting(ctx) };
     let peers = overview.map(|o| o.peer_list.peers()).unwrap_or_default();
     let limited = width >= 44;
-    let mut heading = "Net    Reach   In  Out Full Block".to_owned();
+    // Narrower than the reach column needs: unreachable networks' names are faint instead.
+    let narrow = width < 33;
+    let mut heading = if narrow { "Net     In  Out Full Blk" } else { "Net    Reach   In  Out Full Block" }.to_owned();
     if limited {
         heading.push_str("  Limited");
     }
@@ -479,11 +482,14 @@ fn networks(ctx: &Ctx<'_>, width: usize, wide: bool) -> Vec<Line<'static>> {
         let inbound = count(&|p| p.inbound);
         let full = count(&|p| p.connection_type == "outbound-full-relay");
         let block = count(&|p| p.connection_type == "block-relay-only");
-        let mut spans = vec![
-            Span::styled(format!("{name:<7}"), fg(common::network_color(ctx, &net.name))),
-            reach,
-            v(format!("{inbound:>4}{:>5}{full:>5}{block:>6}", on.len() - inbound)),
-        ];
+        let name_style =
+            if narrow && !net.reachable { ctx.styles.faint } else { fg(common::network_color(ctx, &net.name)) };
+        let mut spans = vec![Span::styled(format!("{name:<7}"), name_style)];
+        if narrow {
+            spans.push(v(format!("{inbound:>3}{:>5}{full:>5}{block:>4}", on.len() - inbound)));
+        } else {
+            spans.extend([reach, v(format!("{inbound:>4}{:>5}{full:>5}{block:>6}", on.len() - inbound))]);
+        }
         if limited {
             spans.push(v(format!("  {}", if net.limited { "yes" } else { "no" })));
         }
@@ -497,11 +503,18 @@ fn networks(ctx: &Ctx<'_>, width: usize, wide: bool) -> Vec<Line<'static>> {
             None => proxies.push((&net.proxy, vec![network_name(&net.name)])),
         }
     }
-    for (i, (proxy, names)) in proxies.iter().enumerate() {
+    let mut labelled = false;
+    for (proxy, names) in &proxies {
         let shown = if ctx.app.hide_addresses { HIDDEN.to_owned() } else { sanitize::for_screen(proxy).into_owned() };
         let names = names.join(" ");
-        let shown = format::shorten_middle(&shown, width.saturating_sub(7 + names.chars().count() + 3));
-        lines.push(kv(ctx, if i == 0 { "Proxy" } else { "" }, 7, vec![v(shown), dot(ctx), l(ctx, names)]));
+        let room = width.saturating_sub(7 + names.chars().count() + 3);
+        // The narrow form leaves out a proxy it can't show whole.
+        if narrow && shown.chars().count() > room {
+            continue;
+        }
+        let shown = format::shorten_middle(&shown, room);
+        lines.push(kv(ctx, if labelled { "" } else { "Proxy" }, 7, vec![v(shown), dot(ctx), l(ctx, names)]));
+        labelled = true;
     }
     if !wide && !n.localaddresses.is_empty() {
         lines.push(Line::raw(""));

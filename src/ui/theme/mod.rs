@@ -13,6 +13,12 @@
 //!   magenta → red → yellow, the mempool's history cyan → blue → magenta;
 //! - faint (empty meter cells, separators) is ANSI 8, unless that is too close to the background or
 //!   stands out more than the text, as in Solarized; then it is halfway between text and background.
+//! - the overview's star of peers: a colour per connection type (full relay blue, block relay
+//!   magenta, inbound yellow, manual the text's, the short-lived ones faint), in four shades from
+//!   the background towards it as a connection ages, or dim, plain, then bold where the colours
+//!   aren't known; its lines are vivid orange for the peer of the latest block and vivid cyan for peers
+//!   that sent new transactions, picked for a dark or a light background, or ANSI red and bright
+//!   cyan where the background isn't known or the terminal shows 16 colours.
 //!
 //! Every colour is converted once, here, to what the terminal shows:
 //!
@@ -98,10 +104,34 @@ const MAGENTA: Slot = Slot::Ansi(5);
 const CYAN: Slot = Slot::Ansi(6);
 /// ANSI bright black, a grey in most schemes.
 const BRIGHT_BLACK: Slot = Slot::Ansi(8);
+/// ANSI bright cyan.
+const BRIGHT_CYAN: Slot = Slot::Ansi(14);
 
 /// How far ANSI 8 must be from the background to serve as faint: a step of about 40 in each channel,
 /// as [`color::distance`] measures it.
 const FAINT_MIN_DISTANCE: u32 = 9 * 40 * 40;
+
+/// How far each age step goes from the background towards a connection type's colour, in percent:
+/// younger connections are paler.
+const AGE_SHADES: [usize; 4] = [38, 58, 80, 100];
+/// How far a disconnected peer's dot goes from the background towards its type's colour, in percent.
+const GONE_SHADE: usize = 40;
+/// The same for the peer of the latest block, towards the orange of its line.
+const GONE_BLOCK_SHADE: usize = 80;
+
+/// A vivid colour for a dark background, and one for a light background.
+#[derive(Clone, Copy, Debug)]
+struct Vivid {
+    /// On a dark background.
+    dark: Rgb,
+    /// On a light background.
+    light: Rgb,
+}
+
+/// Orange, for the line to the peer of the latest block: no ANSI colour is orange.
+const VIVID_ORANGE: Vivid = Vivid { dark: Rgb(0xff, 0x92, 0x33), light: Rgb(0xe3, 0x5d, 0x00) };
+/// A cyan brighter than most schemes', for the lines of peers that sent new transactions.
+const VIVID_CYAN: Vivid = Vivid { dark: Rgb(0x2e, 0xe6, 0xff), light: Rgb(0x00, 0x88, 0xd1) };
 
 /// The panel accents, one per kind of data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +163,58 @@ pub struct Networks {
     pub i2p: TermColor,
     /// CJDNS: plain text.
     pub cjdns: TermColor,
+}
+
+/// A colour on the star, with the emphasis that stands in for shades where the terminal's colours
+/// aren't known well enough to compute them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shade {
+    /// The colour.
+    pub color: TermColor,
+    /// Whether it is drawn dim.
+    pub dim: bool,
+    /// Whether it is drawn bold.
+    pub bold: bool,
+}
+
+/// A connection type's colour on the star: four shades by the connection's age, from younger than
+/// ten minutes to older than a day, and the shade of a peer gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shades {
+    /// The shades by age, youngest first.
+    steps: [Shade; 4],
+    /// A disconnected peer.
+    pub gone: Shade,
+}
+
+impl Shades {
+    /// The shade of age step `step`, 0 to 3; anything over 3 is 3.
+    pub fn at(&self, step: usize) -> Shade {
+        self.steps.get(step.min(3)).copied().unwrap_or(self.gone)
+    }
+}
+
+/// The overview's star of peers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StarColors {
+    /// Outbound full-relay peers.
+    pub full: Shades,
+    /// Block-relay-only peers.
+    pub block: Shades,
+    /// Inbound peers.
+    pub inbound: Shades,
+    /// Manual connections.
+    pub manual: Shades,
+    /// Feelers, address fetches and other short-lived connections.
+    pub other: Shades,
+    /// The line to the peer that sent the latest block.
+    pub line_block: TermColor,
+    /// That peer once disconnected.
+    pub block_gone: Shade,
+    /// The lines to peers that sent new transactions since the last reading.
+    pub line_tx: TermColor,
+    /// The other lines.
+    pub line_idle: TermColor,
 }
 
 /// A gradient, sampled at every percent from 0 to 100.
@@ -192,6 +274,8 @@ pub struct Theme {
     pub mempool_graph: Gradient,
     /// Fee rates; see [`Theme::fee_rate`].
     pub fee: Gradient,
+    /// The overview's star of peers.
+    pub star: StarColors,
 }
 
 impl Theme {
@@ -237,6 +321,17 @@ impl Theme {
             upload_graph: c.gradient(&[MAGENTA, RED, YELLOW]),
             mempool_graph: c.gradient(&[CYAN, BLUE, MAGENTA]),
             fee: c.gradient(&[CYAN, GREEN, YELLOW, RED, MAGENTA]),
+            star: StarColors {
+                full: c.shades(BLUE),
+                block: c.shades(MAGENTA),
+                inbound: c.shades(YELLOW),
+                manual: c.shades(Slot::Foreground),
+                other: c.shades(BRIGHT_BLACK),
+                line_block: c.vivid(VIVID_ORANGE, RED),
+                block_gone: c.toward_background(c.vivid_rgb(VIVID_ORANGE), RED, GONE_BLOCK_SHADE),
+                line_tx: c.vivid(VIVID_CYAN, BRIGHT_CYAN),
+                line_idle: c.faint(),
+            },
         }
     }
 
@@ -383,6 +478,58 @@ impl Colors {
         self.slot(BRIGHT_BLACK)
     }
 
+    /// Whether computed colours can be shown: the terminal has more than 16 colours.
+    fn smooth(&self) -> bool {
+        matches!(self.depth, Depth::Truecolor | Depth::C256)
+    }
+
+    /// `slot`'s colour on the star: in four age shades and for a peer gone, mixed from the
+    /// background where both are known and computed colours show; otherwise the colour itself, dim
+    /// for the two younger steps and a peer gone, bold for the oldest.
+    fn shades(&self, slot: Slot) -> Shades {
+        let steps = match (self.known.get(slot), self.known.get(Slot::Background)) {
+            (Some(color), Some(background)) if self.smooth() => AGE_SHADES.map(|percent| Shade {
+                color: self.rgb(mix(background, color, percent, 100)),
+                dim: false,
+                bold: false,
+            }),
+            _ => {
+                let color = self.slot(slot);
+                [(true, false), (true, false), (false, false), (false, true)].map(|(dim, bold)| Shade {
+                    color,
+                    dim,
+                    bold,
+                })
+            }
+        };
+        Shades { steps, gone: self.toward_background(self.known.get(slot), slot, GONE_SHADE) }
+    }
+
+    /// `rgb` `percent` of the way from the background, where both are known and computed colours
+    /// show; otherwise `fallback`'s colour, dim.
+    fn toward_background(&self, rgb: Option<Rgb>, fallback: Slot, percent: usize) -> Shade {
+        match (rgb, self.known.get(Slot::Background)) {
+            (Some(rgb), Some(background)) if self.smooth() => {
+                Shade { color: self.rgb(mix(background, rgb, percent, 100)), dim: false, bold: false }
+            }
+            _ => Shade { color: self.slot(fallback), dim: true, bold: false },
+        }
+    }
+
+    /// `vivid`'s colour for the background, light or dark, where it is known.
+    fn vivid_rgb(&self, vivid: Vivid) -> Option<Rgb> {
+        self.known.get(Slot::Background).map(|background| if is_light(background) { vivid.light } else { vivid.dark })
+    }
+
+    /// `vivid`'s colour for the background where it is known and computed colours show; otherwise
+    /// `fallback`.
+    fn vivid(&self, vivid: Vivid, fallback: Slot) -> TermColor {
+        match self.vivid_rgb(vivid) {
+            Some(rgb) if self.smooth() => self.rgb(rgb),
+            _ => self.slot(fallback),
+        }
+    }
+
     /// A gradient through `stops`, evenly spaced: interpolated when every stop's colour is known and
     /// the terminal shows more than 16 colours, stepping from stop to stop otherwise.
     fn gradient(&self, stops: &[Slot]) -> Gradient {
@@ -405,6 +552,12 @@ impl Colors {
         });
         Gradient { steps }
     }
+}
+
+/// Whether `rgb` is a light colour: its perceived brightness, from the usual weights of red, green
+/// and blue, is past the middle.
+fn is_light(rgb: Rgb) -> bool {
+    299 * u32::from(rgb.0) + 587 * u32::from(rgb.1) + 114 * u32::from(rgb.2) > 128 * 1000
 }
 
 /// `a` moved `part / whole` of the way towards `b`.
@@ -551,6 +704,32 @@ mod tests {
         assert_eq!(styles.selected.bg, Some(Color::Blue));
         assert_eq!(styles.base, Style::new().fg(Color::Reset).bg(Color::Reset));
         assert!(styles.label.add_modifier.contains(Modifier::DIM));
+    }
+
+    /// The star's colours: four shades by age from the background to the type's colour and a paler
+    /// one for peers gone, with vivid lines for the background; at 16 colours the terminal's own,
+    /// dim, plain and bold.
+    #[test]
+    fn star_colours() {
+        let frappe = bundled::find("catppuccin-frappe").unwrap().scheme;
+        let star = Theme::new(&scheme("catppuccin-frappe"), Depth::Truecolor, &Palette::default()).star;
+        let plain = |color| Shade { color, dim: false, bold: false };
+        assert_eq!(star.full.at(3), plain(TermColor::Rgb(frappe.ansi[4])));
+        assert_eq!(star.full.at(9), star.full.at(3));
+        assert_eq!(star.full.at(0), plain(TermColor::Rgb(mix(frappe.background, frappe.ansi[4], 38, 100))));
+        assert_eq!(star.inbound.gone, plain(TermColor::Rgb(mix(frappe.background, frappe.ansi[3], 40, 100))));
+        assert_eq!(star.line_block, TermColor::Rgb(VIVID_ORANGE.dark));
+        assert_eq!(star.line_idle, TermColor::Rgb(frappe.ansi[8]));
+        let latte = Theme::new(&scheme("catppuccin-latte"), Depth::Truecolor, &Palette::default()).star;
+        assert_eq!(latte.line_tx, TermColor::Rgb(VIVID_CYAN.light));
+        let star = Theme::new(&Source::Terminal, Depth::C16, &Palette::default()).star;
+        let blue = TermColor::Ansi(4);
+        assert_eq!(star.full.at(0), Shade { color: blue, dim: true, bold: false });
+        assert_eq!(star.full.at(2), plain(blue));
+        assert_eq!(star.full.at(3), Shade { color: blue, dim: false, bold: true });
+        assert_eq!(star.full.gone, Shade { color: blue, dim: true, bold: false });
+        assert_eq!((star.line_block, star.line_tx), (TermColor::Ansi(1), TermColor::Ansi(14)));
+        assert_eq!(star.block_gone, Shade { color: TermColor::Ansi(1), dim: true, bold: false });
     }
 
     /// Mixing is exact at the ends and rounds in between.

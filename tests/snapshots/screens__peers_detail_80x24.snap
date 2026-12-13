@@ -6,8 +6,8 @@ expression: "render(&app, width, height)"
 │ Peer 11 · inbound · IPv4 203.0.113.11:50011                                  │
 │ Client   Knots:20251010 · protocol 70016 · connected 14h 05m                 │
 │ Ping     100 ms (min 80 ms) · offset 0 s                                     │
-│ Synced   headers 900,000 · blocks 900,000 · in flight 0                      │
-│ Last     send 4s · recv 4s · block 10m · tx 33s                              │
+│ Synced   headers 900,018 · blocks 900,018 · in flight 0                      │
+│ Last     send 4s · recv 4s · block 26m · tx 5s                               │
 │ Relay    tx yes · addresses yes · fee filter 1.00 sat/vB                     │
 │ BIP152   hb to no · from no                                                  │
 │ Addr     1,100 processed · 0 limited                                         │

@@ -25,7 +25,8 @@ use super::layout::{self, Width};
 use super::theme::Theme;
 use super::widgets::{self, Symbols};
 use crate::collector::NodeLog;
-use crate::model::events::{Event, Severity, Source};
+use crate::model::events::{Event, Kind, Severity, Source};
+use crate::model::peers;
 use crate::{format, sanitize, time};
 
 /// The width of the detail beside the list in the wide layout.
@@ -40,6 +41,8 @@ const BANNER_SECONDS: u64 = 15 * 60;
 const AROUND_SECONDS: u64 = 60;
 /// How many of those lines are shown.
 const AROUND_LINES: usize = 6;
+/// The inner width under which the overview's recent events take their short form.
+const SHORT_BELOW: usize = 50;
 
 /// An event as listed: whether it is the UI's (the price) rather than the collector's, and its id,
 /// which together name it while others come; and the event.
@@ -262,6 +265,57 @@ fn line(ctx: &Ctx<'_>, event: &Event, class: Width, width: usize, dated: bool) -
     spans
 }
 
+/// An event in a narrow panel: its age in three cells, then its text in short; warnings and errors
+/// in their colours instead of a mark. A peer's event marks its connection with a green star and
+/// its disconnection with a red one.
+fn short_line(ctx: &Ctx<'_>, event: &Event, width: usize) -> Vec<Span<'static>> {
+    let age = format!("{:>3} ", short_age(ctx.now.saturating_sub(event.time)));
+    let room = width.saturating_sub(age.chars().count());
+    let mut spans = vec![Span::styled(age, ctx.styles.label)];
+    if let Kind::Peer(peer) = &event.kind {
+        let id = format!("#{} ", peer.id);
+        let rest = format!(
+            " {} {}{}",
+            peer.connection_type,
+            peers::network_short(peer.network),
+            if peer.v2 { " v2" } else { "" }
+        );
+        let star = if peer.connected { ctx.styles.good } else { ctx.styles.error };
+        let rest_room = room.saturating_sub(id.chars().count() + 1);
+        spans.extend([v(id), Span::styled("*", star), v(fit(&rest, rest_room))]);
+        return spans;
+    }
+    let style = match event.kind.severity() {
+        Severity::Warning => ctx.styles.warning,
+        Severity::Error => ctx.styles.error,
+        Severity::Info => ctx.styles.base,
+    };
+    spans.push(Span::styled(fit(&short_text(event), room), style));
+    spans
+}
+
+/// How long ago, in at most three characters: `45s`, `4m`, `2h`, `3d`.
+fn short_age(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86_400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", (seconds / 86_400).min(99)),
+    }
+}
+
+/// An event's text in short where it has a short form: blocks and the mempool filling up.
+fn short_text(event: &Event) -> String {
+    let short = match &event.kind {
+        Kind::Block { height, facts: None } => format!("Blk {height}"),
+        Kind::Block { height, facts: Some(facts) } => format!("Blk {height} {}tx {}", facts.txs, facts.miner),
+        Kind::Blocks { from, to } => format!("Blks {from}–{to}"),
+        Kind::Mempool { full: true, min_fee } => format!("Mempool full ≥{min_fee:.2} sat/vB"),
+        _ => return text(event),
+    };
+    sanitize::for_screen(short.trim_end()).into_owned()
+}
+
 /// The list, latest first, scrolled to keep the selection in view.
 fn list(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, listed: &[Row<'_>], selected: Option<usize>, class: Width) {
     let total = all(ctx.app).len();
@@ -391,8 +445,16 @@ pub(super) fn recent(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     let width = usize::from(inner.width);
     let shown = listed.get(..usize::from(inner.height)).unwrap_or(&listed);
     let dated = dated(shown.iter().map(|row| row.event), ctx.now);
-    let lines: Vec<Line<'static>> =
-        shown.iter().map(|row| Line::from(line(ctx, row.event, Width::Compact, width, dated))).collect();
+    let lines: Vec<Line<'static>> = shown
+        .iter()
+        .map(|row| {
+            Line::from(if width < SHORT_BELOW {
+                short_line(ctx, row.event, width)
+            } else {
+                line(ctx, row.event, Width::Compact, width, dated)
+            })
+        })
+        .collect();
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
 }
@@ -429,6 +491,33 @@ mod tests {
         }
         let overview = Overview { events: std::sync::Arc::new(events), ..Overview::default() };
         App { overview: Some(Box::new(overview)), ..App::default() }
+    }
+
+    /// The short form: ages in three cells, blocks and the mempool in a few words, peers with a star.
+    #[test]
+    fn short_forms() {
+        assert_eq!([0, 59, 60, 3599, 7200, 86_400 * 3].map(short_age), ["0s", "59s", "1m", "59m", "2h", "3d"]);
+        let event = |kind| Event { id: 0, time: 0, kind };
+        let block = Kind::Block {
+            height: 900_018,
+            facts: Some(crate::model::events::BlockFacts { miner: "Luxor".into(), txs: 4091, fees: 1 }),
+        };
+        assert_eq!(short_text(&event(block)), "Blk 900018 4091tx Luxor");
+        assert_eq!(short_text(&event(Kind::Mempool { full: true, min_fee: 1.0 })), "Mempool full ≥1.00 sat/vB");
+        assert_eq!(short_text(&event(Kind::Synced { height: 5 })), "Initial download finished at block 5");
+        let app = app_with(Vec::new());
+        let theme = Theme::new(
+            &crate::ui::theme::Source::Terminal,
+            crate::ui::term::Depth::C16,
+            &crate::ui::term::palette::Palette::default(),
+        );
+        let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now: 45 };
+        let peer =
+            peers::Connection { time: 0, id: 412, connected: false, connection_type: "in", network: "onion", v2: true };
+        let spans = short_line(&ctx, &event(Kind::Peer(peer)), 40);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text.trim_end(), "45s #412 * in tor v2");
+        assert_eq!(spans.get(2).map(|s| s.style), Some(ctx.styles.error));
     }
 
     /// The list is latest first, merges the UI's events, and follows the filters and the search.

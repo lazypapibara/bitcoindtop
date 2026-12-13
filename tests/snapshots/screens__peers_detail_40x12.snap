@@ -10,7 +10,7 @@ expression: "render(&app, width, height)"
 │          connected 14h 05m           │
 │ Ping     100 ms (min 80 ms)          │
 │          offset 0 s                  │
-│ Synced   headers 900,000             │
-│          blocks 900,000              │
+│ Synced   headers 900,018             │
+│          blocks 900,018              │
 ╰──────────────────────────────────────╯
   1  2Peers  3  4  5  6          ▲2 · ?

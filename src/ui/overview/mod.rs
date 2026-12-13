@@ -1,16 +1,25 @@
-//! The overview: "is everything OK?" at a glance, in three rows:
+//! The overview: the peers as a star around the node, with panels beside it where there is room.
 //!
-//! - **top**: System, Bitcoin Core and Network;
-//! - **middle**: the mempool beside the node's networks, or the initial block download's progress
-//!   while it lasts (7a);
-//! - **bottom**: the traffic's history beside the recent events, taking the rows left.
+//! The panels keep one order at every size: System, Bitcoin Core, Mempool (the initial block
+//! download's progress while it lasts), Networks, Network, Traffic and Recent events. The last two
+//! take the spare rows, so they come last, at the bottom of their column or band. Room is found
+//! this way:
 //!
-//! The panels of a row share its columns by what they hold, each in its full form where its
-//! columns and rows allow it, and rows are as tall as their panels need. Windows narrower
-//! than 80 columns, or too short for the three rows, show the panels that fit in order of
-//! importance (Bitcoin Core, System, Network, Networks, the next block, the mempool), side by side
-//! where they fit; the rest stay on their screens. An error of the last quarter of an hour
-//! shows as a banner above the panels at every size.
+//! - columns 32 wide beside the star, up to three, while the star keeps at least 56 columns and
+//!   twice its rows: one on the right; then one on each side, the other panels split between them
+//!   in order, with Traffic at the bottom left and Recent events at the bottom right; then all but
+//!   Recent events on the left, and Recent events alone on the right, twice as wide;
+//! - otherwise, in a window tall for its width, bands 9 rows tall above and below the star, up to
+//!   four, each with as many panels side by side as 30 columns apiece allow. The order is split
+//!   evenly over the bands from the top, and half of them, rounded down, go above. The star takes
+//!   the rows its width can use, and the last band the rest;
+//! - otherwise the star alone, below a line with the mempool (or the download's progress), the
+//!   traffic and the CPU.
+//!
+//! Panels that don't fit leave in this order: Networks, Mempool, Traffic, Network, System, Bitcoin
+//! Core. An error of the last quarter of an hour shows as a banner above everything.
+
+mod star;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -19,10 +28,9 @@ use ratatui::widgets::Paragraph;
 
 use super::app::App;
 use super::common::{
-    Ctx, FRAME, block_rate, dot, estimate_lines, fee_legend, fg, gib, kv, l, network_color, network_name, none, points,
-    put, ranged, rows, scaled, share, si, steady_natural, stretch, v, whole,
+    Ctx, FRAME, dot, estimate_lines, fee_legend, fg, gib, kv, l, network_color, network_name, none, points, put,
+    ranged, rows, scaled, share, si, steady_natural, stretch, v, whole,
 };
-use super::layout::{self, Need, Width};
 use super::term::color::TermColor;
 use super::theme::Theme;
 use super::widgets::{self, Direction, Symbols};
@@ -32,17 +40,113 @@ use crate::{format, sanitize, time};
 
 /// The fewest rows above which the banner shows.
 const BANNER_LEAST: u16 = 8;
-/// The rows of the mempool's text in its shorter form, the minimum fee included, without its
-/// graph: where it is measured.
-const MEMPOOL_TEXT: usize = 6;
-/// The fewest rows of the bottom row, the traffic's graph and the recent events.
-const BOTTOM_LEAST: u16 = 6;
-/// The narrowest the traffic's graph and the recent events get beside each other.
-const BOTTOM_COLUMN: u16 = 30;
-/// The fewest and the most rows of the initial block download's panel: two lines, or all of them.
-const DOWNLOAD: (u16, u16) = (4, 13);
-/// The most panels a row of the smaller layout holds.
-const ROW_PANELS: usize = 3;
+/// The width of a column of panels beside the star.
+const COLUMN: u16 = 32;
+/// The most columns of panels.
+const MOST_COLUMNS: u16 = 3;
+/// The height of a band of panels above or below the star.
+const BAND: u16 = 9;
+/// The most bands.
+const MOST_BANDS: u16 = 4;
+/// The columns each panel of a band needs at least.
+const BAND_PANEL: u16 = 30;
+/// The fewest columns the star keeps beside columns of panels.
+const STAR_WIDTH: u16 = 56;
+/// The fewest rows the star keeps between bands.
+const STAR_HEIGHT: u16 = 22;
+/// The most columns a panel's full form is measured in.
+const MEASURE_UP_TO: u16 = 200;
+
+/// A panel of the overview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    /// The host.
+    System,
+    /// The chain, peers and mempool as the node sees them.
+    Core,
+    /// The mempool, or the initial block download's progress while it lasts.
+    Mempool,
+    /// Each network's reachability and peers, and the proxies.
+    Networks,
+    /// The traffic, outbound types, v2, the peers' networks and the top client.
+    Network,
+    /// The traffic's history.
+    Traffic,
+    /// The recent events.
+    Events,
+}
+
+/// The panels in the order they are placed.
+const ORDER: [Panel; 7] =
+    [Panel::System, Panel::Core, Panel::Mempool, Panel::Networks, Panel::Network, Panel::Traffic, Panel::Events];
+/// The order the panels leave in when not all fit.
+const DROP: [Panel; 7] =
+    [Panel::Networks, Panel::Mempool, Panel::Traffic, Panel::Network, Panel::System, Panel::Core, Panel::Events];
+
+impl Panel {
+    /// The fewest rows it is drawn in, borders included.
+    fn least(self) -> u16 {
+        match self {
+            Self::System | Self::Core | Self::Networks | Self::Network => 8,
+            Self::Mempool => 7,
+            Self::Traffic => 5,
+            Self::Events => 4,
+        }
+    }
+
+    /// Whether it has a graph or a list that takes spare rows.
+    fn grows(self) -> bool {
+        matches!(self, Self::Traffic | Self::Events)
+    }
+
+    /// Its title and accent, for the panels drawn from their lines.
+    fn title(self, ctx: &Ctx<'_>) -> (&'static str, TermColor) {
+        let accent = &ctx.theme.accent;
+        match self {
+            Self::System => ("System", accent.host),
+            Self::Core => ("Bitcoin Core", accent.chain),
+            Self::Mempool => ("Mempool", accent.mempool),
+            Self::Networks => ("Networks", accent.network),
+            Self::Network | Self::Traffic => ("Network", accent.network),
+            Self::Events => ("Recent events", accent.events),
+        }
+    }
+}
+
+/// Where the panels go: columns beside the star, or bands above and below it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Placement {
+    /// The star alone.
+    #[default]
+    Alone,
+    /// A column on the left and one on the right; the right one twice as wide when `wide`.
+    Columns {
+        /// The left column, top to bottom.
+        left: Vec<Panel>,
+        /// The right column, top to bottom.
+        right: Vec<Panel>,
+        /// Whether the right column is two wide.
+        wide: bool,
+    },
+    /// Bands top to bottom, `above` of them above the star.
+    Bands {
+        /// Each band's panels, left to right.
+        bands: Vec<Vec<Panel>>,
+        /// How many go above the star.
+        above: usize,
+    },
+}
+
+/// The overview's areas.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Areas {
+    /// The star.
+    star: Rect,
+    /// The status line, when the star is alone.
+    status: Option<Rect>,
+    /// Each panel's area.
+    panels: Vec<(Panel, Rect)>,
+}
 
 /// Draws the overview into `area`.
 pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols: Symbols, now: u64) {
@@ -58,167 +162,204 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols
         }
         _ => area,
     };
-    if !three_rows(frame, area, &ctx, syncing) {
-        smaller(frame, area, &ctx, syncing);
+    let areas = areas(area);
+    for &(panel, rect) in &areas.panels {
+        draw_panel(frame, rect, &ctx, panel, syncing);
     }
+    if let Some(status) = areas.status {
+        frame.render_widget(Paragraph::new(status_line(&ctx)), status);
+    }
+    star::draw(frame, areas.star, &ctx);
 }
 
-// --- Layouts ----------------------------------------------------------------------------------------
+// --- Layout -----------------------------------------------------------------------------------------
 
-/// The three rows, from 80 columns when they fit: whether they did.
-fn three_rows(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, syncing: bool) -> bool {
-    if layout::classes(area.width, area.height).0 == Width::Compact {
-        return false;
-    }
-    let top = place(ctx, &[Panel::System, Panel::Core, Panel::Network], area.width, syncing);
-    let top_height = height(ctx, &top, syncing);
-    let middle = if syncing { Vec::new() } else { place(ctx, &[Panel::Mempool, Panel::Networks], area.width, syncing) };
-    let middle_need = if syncing {
-        Need::new(DOWNLOAD.0, DOWNLOAD.1)
-    } else {
-        let h = height(ctx, &middle, syncing);
-        Need::new(h, h)
+/// Where the panels go in a window `width` × `height`, with the panels `kept`.
+fn place(width: u16, height: u16, kept: &[Panel]) -> Placement {
+    let (w, h) = (i32::from(width), i32::from(height));
+    let columns = (1..=MOST_COLUMNS)
+        .take_while(|&n| w - i32::from(COLUMN * n) >= i32::from(STAR_WIDTH).max(2 * h))
+        .last()
+        .unwrap_or(0);
+    let without = |panels: &[Panel], out: &[Panel]| -> Vec<Panel> {
+        panels.iter().copied().filter(|p| !out.contains(p)).collect()
     };
-    let needs = [Need::new(top_height, top_height), middle_need, Need::new(BOTTOM_LEAST, BOTTOM_LEAST).growing()];
-    if area.height < needs.iter().map(|need| need.least).sum() {
-        return false;
-    }
-    let heights = layout::share(area.height, &needs);
-    let [top_area, middle_area, bottom_area] = rows(area, &heights)[..] else { return true };
-    draw_row(frame, top_area, ctx, &top, syncing);
-    if syncing {
-        download(frame, middle_area, ctx);
-    } else {
-        draw_row(frame, middle_area, ctx, &middle, syncing);
-    }
-    let column = Need::new(BOTTOM_COLUMN, BOTTOM_COLUMN).growing();
-    let widths = layout::share(bottom_area.width, &[column, column.at(1)]);
-    if let [traffic_area, events_area] = split(bottom_area, &widths)[..] {
-        traffic_history(frame, traffic_area, ctx);
-        super::events::recent(frame, events_area, ctx);
-    }
-    true
-}
-
-/// Narrower or shorter windows (1e, 1f): the panels in order of importance, as many side by
-/// side as their short forms fit, and as many rows as fit, the rest left to their screens; while
-/// the chain downloads, its progress below them in the rows left.
-fn smaller(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, syncing: bool) {
-    let order: &[Panel] = if syncing {
-        &[Panel::Core, Panel::System, Panel::Network, Panel::Networks]
-    } else {
-        &[Panel::Core, Panel::System, Panel::Network, Panel::Networks, Panel::Next, Panel::Mempool]
-    };
-    // Rows of panels in order, each as many as fit side by side.
-    let mut grouped: Vec<Vec<Panel>> = Vec::new();
-    let mut used = 0_u16;
-    for &panel in order {
-        let short = natural(
-            ctx,
-            &format!("{panel:?} short"),
-            |inner| lines(ctx, panel, inner, false, MEMPOOL_TEXT, syncing),
-            area.width,
-        );
-        match grouped.last_mut() {
-            Some(row) if row.len() < ROW_PANELS && used.saturating_add(short) <= area.width => {
-                row.push(panel);
-                used = used.saturating_add(short);
-            }
-            _ => {
-                grouped.push(vec![panel]);
-                used = short;
-            }
+    match columns {
+        1 => return Placement::Columns { left: Vec::new(), right: kept.to_vec(), wide: false },
+        2 => {
+            let fixed: Vec<Panel> = kept.iter().copied().filter(|p| !p.grows()).collect();
+            let half = fixed.len().div_ceil(2);
+            let (mut left, mut right) =
+                (fixed.get(..half).unwrap_or_default().to_vec(), fixed.get(half..).unwrap_or_default().to_vec());
+            left.extend(kept.iter().filter(|&&p| p == Panel::Traffic));
+            right.extend(kept.iter().filter(|&&p| p == Panel::Events));
+            return Placement::Columns { left, right, wide: false };
         }
-    }
-    // The rows that fit, in order; a row that doesn't is left out and the next tried.
-    let mut left = area.height;
-    let mut chosen: Vec<(Vec<Placed>, u16)> = Vec::new();
-    for row in &grouped {
-        let placed = place(ctx, row, area.width, syncing);
-        let h = height(ctx, &placed, syncing);
-        if h <= left {
-            left -= h;
-            chosen.push((placed, h));
+        3 => {
+            let right: Vec<Panel> = kept.iter().copied().filter(|&p| p == Panel::Events).collect();
+            return Placement::Columns { left: without(kept, &[Panel::Events]), right, wide: true };
         }
+        _ => {}
     }
-    let download_rows = if syncing && left >= DOWNLOAD.0 { left } else { 0 };
-    let mut needs: Vec<Need> = chosen
-        .iter()
-        .map(|(placed, h)| {
-            let need = Need::new(*h, *h);
-            if placed.iter().any(|p| p.panel == Panel::Mempool) { need.growing() } else { need }
+    let bands = (1..=MOST_BANDS)
+        .take_while(|&n| {
+            h - i32::from(BAND * n) >= i32::from(STAR_HEIGHT).max(w / 2 - 10)
+                && usize::from(n - 1) * usize::from(per_band(width)) < ORDER.len()
         })
-        .collect();
-    if download_rows > 0 {
-        needs.push(Need::new(download_rows, download_rows));
+        .last()
+        .map_or(0, usize::from);
+    if bands == 0 || kept.is_empty() {
+        return Placement::Alone;
     }
-    let heights = layout::share(area.height, &needs);
-    let cells = rows(area, &heights);
-    for ((placed, _), cell) in chosen.iter().zip(&cells) {
-        draw_row(frame, *cell, ctx, placed, syncing);
+    // The order split as evenly as it goes over the bands, top to bottom.
+    let (base, extra) = (kept.len() / bands, kept.len() % bands);
+    let mut rest = kept;
+    let mut split = Vec::new();
+    for i in 0..bands {
+        let (band, after) = rest.split_at((base + usize::from(i < extra)).min(rest.len()));
+        split.push(band.to_vec());
+        rest = after;
     }
-    if download_rows > 0
-        && let Some(&cell) = cells.last()
-    {
-        download(frame, cell, ctx);
+    Placement::Bands { bands: split, above: bands / 2 }
+}
+
+/// How many panels a band of `width` columns holds.
+fn per_band(width: u16) -> u16 {
+    (width / BAND_PANEL).max(1)
+}
+
+/// Whether `placement` fits a window `width` × `height`: every column's panels have their rows,
+/// every band its columns.
+fn fits(placement: &Placement, width: u16, height: u16) -> bool {
+    let rows = |panels: &[Panel]| panels.iter().map(|p| p.least()).sum::<u16>() <= height;
+    match placement {
+        Placement::Alone => true,
+        Placement::Columns { left, right, .. } => rows(left) && rows(right),
+        Placement::Bands { bands, .. } => bands.iter().all(|b| b.len() <= usize::from(per_band(width))),
     }
 }
 
-// --- Space by content ------------------------------------------------------------------------------
-
-/// A panel of the overview, drawn from its lines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Panel {
-    /// The host.
-    System,
-    /// The chain, peers and mempool as the node sees them.
-    Core,
-    /// The traffic, outbound types, v2 and the peers' networks.
-    Network,
-    /// Each network's reachability and peers, and the proxies, as on the Node screen.
-    Networks,
-    /// The mempool.
-    Mempool,
-    /// The last and next block, in the smallest windows.
-    Next,
-}
-
-impl Panel {
-    /// Which goes first for columns: the order of importance for small windows.
-    fn priority(self) -> u8 {
-        match self {
-            Self::Core => 0,
-            Self::System => 1,
-            Self::Network => 2,
-            Self::Networks => 3,
-            Self::Next => 4,
-            Self::Mempool => 5,
+/// The overview's areas in `area`.
+fn areas(area: Rect) -> Areas {
+    let (width, height) = (area.width, area.height);
+    let mut kept = ORDER.to_vec();
+    let mut placement = place(width, height, &kept);
+    for panel in DROP {
+        if fits(&placement, width, height) {
+            break;
+        }
+        kept.retain(|&p| p != panel);
+        placement = place(width, height, &kept);
+    }
+    match placement {
+        Placement::Alone => {
+            let status = Rect { height: area.height.min(1), ..area };
+            let star = Rect { y: area.y + status.height, height: area.height - status.height, ..area };
+            Areas { star, status: Some(status), panels: Vec::new() }
+        }
+        Placement::Columns { left, right, wide } => {
+            let left_width = if left.is_empty() { 0 } else { COLUMN };
+            let right_width = if right.is_empty() {
+                0
+            } else if wide {
+                2 * COLUMN
+            } else {
+                COLUMN
+            };
+            let star_width = width.saturating_sub(left_width + right_width);
+            let mut panels = column(&left, Rect { width: left_width, ..area });
+            panels.extend(column(&right, Rect { x: area.x + left_width + star_width, width: right_width, ..area }));
+            Areas { star: Rect { x: area.x + left_width, width: star_width, ..area }, status: None, panels }
+        }
+        Placement::Bands { bands, above } => {
+            let bands: Vec<Vec<Panel>> = bands.into_iter().filter(|b| !b.is_empty()).collect();
+            let above = above.min(bands.len());
+            let count = u16::try_from(bands.len()).unwrap_or(u16::MAX);
+            let mut star_height = height.saturating_sub(BAND.saturating_mul(count));
+            let mut heights = vec![BAND; bands.len()];
+            // The star needs only the rows its width can use; the last band, with Recent events,
+            // takes the rest.
+            let need = STAR_HEIGHT.max((width / 2).saturating_sub(10).saturating_add(width % 2) + 4);
+            if star_height > need
+                && let Some(last) = heights.last_mut()
+            {
+                *last += star_height - need;
+                star_height = need;
+            }
+            let mut y = area.y;
+            let mut star = Rect { y, height: star_height, ..area };
+            let mut panels = Vec::new();
+            for (i, (band, rows)) in bands.iter().zip(heights).enumerate() {
+                if i == above {
+                    star.y = y;
+                    y += star_height;
+                }
+                panels.extend(band_row(band, Rect { y, height: rows, ..area }));
+                y += rows;
+            }
+            if above >= bands.len() {
+                star.y = y;
+            }
+            Areas { star, status: None, panels }
         }
     }
-
-    /// Its title and accent.
-    fn title(self, ctx: &Ctx<'_>) -> (&'static str, TermColor) {
-        let accent = &ctx.theme.accent;
-        match self {
-            Self::System => ("System", accent.host),
-            Self::Core => ("Bitcoin Core", accent.chain),
-            Self::Network => ("Network", accent.network),
-            Self::Networks => ("Networks", accent.network),
-            Self::Mempool => ("Mempool", accent.mempool),
-            Self::Next => ("Next block", accent.mempool),
-        }
-    }
 }
 
-/// A panel placed in its row.
-#[derive(Clone, Copy, Debug)]
-struct Placed {
-    /// Which.
-    panel: Panel,
-    /// Its columns.
-    width: u16,
-    /// Whether it is drawn in its full form, whose content it has the columns for.
-    full: bool,
+/// The panels of a column in `area`, top to bottom; the one that grows takes the spare rows, or
+/// the last when none does.
+fn column(panels: &[Panel], area: Rect) -> Vec<(Panel, Rect)> {
+    let spare = area.height.saturating_sub(panels.iter().map(|p| p.least()).sum());
+    let stretched = panels.iter().position(|&p| p == Panel::Events).or_else(|| panels.iter().position(|p| p.grows()));
+    let stretched = stretched.or(panels.len().checked_sub(1));
+    let mut y = area.y;
+    panels
+        .iter()
+        .enumerate()
+        .map(|(i, &panel)| {
+            let rows = panel.least() + if Some(i) == stretched { spare } else { 0 };
+            let rect = Rect { y, height: rows.min(area.bottom().saturating_sub(y)), ..area };
+            y = y.saturating_add(rows);
+            (panel, rect)
+        })
+        .collect()
+}
+
+/// The panels of a band in `area`, left to right, sharing its columns; the last takes what is
+/// left.
+fn band_row(panels: &[Panel], area: Rect) -> Vec<(Panel, Rect)> {
+    let count = u16::try_from(panels.len()).unwrap_or(u16::MAX).max(1);
+    let each = area.width / count;
+    panels
+        .iter()
+        .enumerate()
+        .map(|(i, &panel)| {
+            let i = u16::try_from(i).unwrap_or(0);
+            let x = area.x + i * each;
+            let width = if i + 1 == count { area.right().saturating_sub(x) } else { each };
+            (panel, Rect { x, width, ..area })
+        })
+        .collect()
+}
+
+/// Draws `panel` in `area`; panels drawn from lines take their full form where it fits.
+fn draw_panel(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, panel: Panel, syncing: bool) {
+    match panel {
+        Panel::Traffic => traffic_history(frame, area, ctx),
+        Panel::Events => super::events::recent(frame, area, ctx),
+        Panel::Mempool if syncing => download(frame, area, ctx),
+        _ => {
+            let (title, accent) = panel.title(ctx);
+            let block = widgets::panel(title, accent, &ctx.styles, ctx.symbols);
+            let inner = block.inner(area);
+            let (width, rows) = (usize::from(inner.width), usize::from(inner.height));
+            // Measured up to well past the panel's width, so a full form wider than it shows as such.
+            let natural = steady_natural(ctx, &format!("{panel:?} full"), FRAME, MEASURE_UP_TO, |inner| {
+                lines(ctx, panel, inner, true, rows, syncing)
+            });
+            let full = natural <= area.width && lines(ctx, panel, width, true, rows, syncing).len() <= rows;
+            put(frame, area, block, lines(ctx, panel, width, full, rows, syncing));
+        }
+    }
 }
 
 /// `panel`'s lines in `inner` columns and `rows` rows, in its full form or its short one.
@@ -229,83 +370,46 @@ fn lines(ctx: &Ctx<'_>, panel: Panel, inner: usize, full: bool, rows: usize, syn
         Panel::Network => network(ctx, full),
         Panel::Networks => super::node::networks_lines(ctx, inner),
         Panel::Mempool => mempool_lines(ctx, inner, rows, full),
-        Panel::Next => next_lines(ctx),
+        Panel::Traffic | Panel::Events => Vec::new(),
     }
 }
 
-/// The columns, borders included, at which `build`'s lines show all they hold, in a row `most`
-/// columns wide, or the most the panel `key` has needed since the window changed size.
-fn natural(ctx: &Ctx<'_>, key: &str, build: impl Fn(usize) -> Vec<Line<'static>>, most: u16) -> u16 {
-    steady_natural(ctx, key, FRAME, most, build)
-}
-
-/// The panels `panels` side by side in `width` columns: each gets its short form's columns
-/// when they all fit, or an equal share at least when they don't; the spare columns bring each to
-/// its full form, in the order of [`Panel::priority`], and what is left is shared.
-fn place(ctx: &Ctx<'_>, panels: &[Panel], width: u16, syncing: bool) -> Vec<Placed> {
-    let count = u16::try_from(panels.len()).unwrap_or(u16::MAX).max(1);
-    let measured: Vec<(u16, u16)> = panels
-        .iter()
-        .map(|&panel| {
-            let form = |full: bool| move |inner: usize| lines(ctx, panel, inner, full, MEMPOOL_TEXT, syncing);
-            let short = natural(ctx, &format!("{panel:?} short"), form(false), width);
-            let full = natural(ctx, &format!("{panel:?} full"), form(true), width).max(short);
-            (short, full)
-        })
-        .collect();
-    // Every short form first, when they all fit; the full forms only from what is left.
-    let shorts_fit = measured.iter().map(|&(short, _)| short).sum::<u16>() <= width;
-    let needs: Vec<Need> = measured
-        .iter()
-        .zip(panels)
-        .map(|(&(short, full), panel)| {
-            let least = if shorts_fit { short } else { short.min(width / count) };
-            Need::new(least, full).at(panel.priority())
-        })
-        .collect();
-    layout::share(width, &needs)
-        .into_iter()
-        .zip(panels.iter().zip(measured))
-        .map(|(width, (&panel, (_, full)))| Placed { panel, width, full: width >= full })
-        .collect()
-}
-
-/// The rows the panels `row` need, borders included: the most lines any has, without the mempool's
-/// graph.
-fn height(ctx: &Ctx<'_>, row: &[Placed], syncing: bool) -> u16 {
-    let most = row
-        .iter()
-        .map(|p| lines(ctx, p.panel, usize::from(p.width.saturating_sub(FRAME)), p.full, MEMPOOL_TEXT, syncing).len())
-        .max()
-        .unwrap_or(0);
-    u16::try_from(most).unwrap_or(u16::MAX).saturating_add(2)
-}
-
-/// Draws the panels `row` side by side in `area`, each in its full form where its lines fit.
-fn draw_row(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, row: &[Placed], syncing: bool) {
-    let widths: Vec<u16> = row.iter().map(|p| p.width).collect();
-    for (rect, placed) in split(area, &widths).into_iter().zip(row) {
-        let (title, accent) = placed.panel.title(ctx);
-        let block = widgets::panel(title, accent, &ctx.styles, ctx.symbols);
-        let inner = block.inner(rect);
-        let (width, rows) = (usize::from(inner.width), usize::from(inner.height));
-        // The full form only when its lines fit the rows too.
-        let full = placed.full && lines(ctx, placed.panel, width, true, MEMPOOL_TEXT, syncing).len() <= rows;
-        put(frame, rect, block, lines(ctx, placed.panel, width, full, rows, syncing));
+/// The line above the star when it is alone: the mempool, or the initial block download's progress
+/// while it lasts, the traffic and the CPU; or, before the node first answers, why not.
+fn status_line(ctx: &Ctx<'_>) -> Line<'static> {
+    let overview = ctx.app.overview.as_deref();
+    if overview.and_then(|o| o.chain.as_ref()).is_none() {
+        let waiting =
+            if overview.is_some_and(|o| o.failing) { " Node unreachable" } else { " Waiting for the node…" };
+        return Line::styled(waiting, ctx.styles.faint);
     }
-}
-
-/// `row` split into columns of `widths`, left to right.
-fn split(row: Rect, widths: &[u16]) -> Vec<Rect> {
-    let mut x = row.x;
-    widths
-        .iter()
-        .map(|&w| {
-            let rect = Rect { x, width: w.min(row.right().saturating_sub(x)), ..row };
-            x = x.saturating_add(w);
-            rect
-        })
-        .collect()
+    let mut spans = vec![v(" ")];
+    let chain = overview.and_then(|o| o.chain.as_ref());
+    if let Some(chain) = chain.filter(|c| c.initialblockdownload) {
+        spans.extend([
+            l(ctx, "Download "),
+            v(format!("{:.2}%", chain.verificationprogress.clamp(0.0, 1.0) * 100.0)),
+            dot(ctx),
+            v(format::count(chain.headers.saturating_sub(chain.blocks))),
+            l(ctx, " blocks to go"),
+            dot(ctx),
+        ]);
+    } else if let Some(m) = overview.and_then(|o| o.mempool.as_ref()) {
+        spans.extend([
+            l(ctx, "Mempool "),
+            v(format::count(m.size)),
+            l(ctx, " tx"),
+            dot(ctx),
+            v(format!("{:.1}", m.bytes as f64 / 1e6)),
+            l(ctx, " MvB"),
+            dot(ctx),
+        ]);
+    }
+    spans.extend(rates_line(ctx, " "));
+    if let Some((total, _)) = ctx.app.system.as_ref().and_then(|s| s.cpu.as_ref()) {
+        spans.extend([dot(ctx), l(ctx, "CPU "), v(format!("{:.0}%", total * 100.0))]);
+    }
+    Line::from(spans)
 }
 
 // --- Panels -----------------------------------------------------------------------------------------
@@ -594,13 +698,26 @@ fn mempool_lines(ctx: &Ctx<'_>, inner: usize, rows: usize, wide: bool) -> Vec<Li
         lines.push(Line::from(band_spans(ctx, Some(inner))));
         lines.push(fee_legend(ctx));
     } else {
-        size.extend([dot(ctx), v(format!("{}/{}", mb(m.usage), mb(m.maxmempool))), l(ctx, " MB")]);
+        // A column beside the star has room for the size or the usage in MB, not both; the meter
+        // below shows the usage anyway.
+        let narrow = inner < 32;
+        if !narrow {
+            size.extend([dot(ctx), v(format!("{}/{}", mb(m.usage), mb(m.maxmempool))), l(ctx, " MB")]);
+        }
         lines.push(Line::from(size));
         let mut spans =
             widgets::meter(usage, inner.saturating_sub(6).min(30), &ctx.theme.usage, ctx.theme.faint, ctx.symbols);
         spans.push(v(format!(" {:.0}%", usage * 100.0)));
         lines.push(Line::from(spans));
-        lines.extend(estimate_lines(ctx, "Fees", 5));
+        let mut fees = estimate_lines(ctx, "Fees", 5);
+        if narrow {
+            for line in &mut fees {
+                if line.spans.last().is_some_and(|span| span.content == " sat/vB") {
+                    line.spans.pop();
+                }
+            }
+        }
+        lines.extend(fees);
         let mut bands = vec![l(ctx, "Bands "), l(ctx, "<2 ")];
         bands.extend(band_spans(ctx, None));
         bands.push(l(ctx, " 1000+"));
@@ -618,10 +735,12 @@ fn mempool_lines(ctx: &Ctx<'_>, inner: usize, rows: usize, wide: bool) -> Vec<Li
                 dot(ctx),
                 state,
             ]);
-            // After the size and the usage meter.
-            let rest = lines.split_off(2.min(lines.len()));
-            lines.push(min_fee);
-            lines.extend(rest);
+            // After the size and the usage meter, where it fits whole.
+            if min_fee.width() <= inner {
+                let rest = lines.split_off(2.min(lines.len()));
+                lines.push(min_fee);
+                lines.extend(rest);
+            }
         }
         if let Some(history) = ctx.app.overview.as_ref().map(|o| &o.histories.mempool_txs)
             && rows >= lines.len() + 4
@@ -652,36 +771,6 @@ fn mempool_graph(ctx: &Ctx<'_>, history: &History, width: usize, rows: usize) ->
         v(format!("{}–{}", format::count(whole(low)), format::count(whole(high))))
     };
     lines.push(Line::from(vec![l(ctx, "Txs "), range, l(ctx, format!(", last {span}"))]));
-    lines
-}
-
-/// The last and next block in two lines, for the smallest windows (1f).
-fn next_lines(ctx: &Ctx<'_>) -> Vec<Line<'static>> {
-    let overview = ctx.app.overview.as_deref();
-    // The next block only: the rest of the mempool is the Mempool screen's.
-    let projected = overview.map_or(&[][..], |o| o.projection.first(2));
-    let mut lines = Vec::new();
-    if let Some(b) = overview.and_then(|o| o.last_block.as_ref()) {
-        let mut spans = vec![
-            l(ctx, "Last "),
-            v(format::count(b.stats.height)),
-            dot(ctx),
-            v(last_block_age(ctx, ctx.now.saturating_sub(b.stats.time) as f64)),
-        ];
-        if !b.miner.is_empty() {
-            spans.extend([dot(ctx), Span::styled(sanitize::for_screen(&b.miner).into_owned(), fg(ctx.theme.miner))]);
-        }
-        lines.push(Line::from(spans));
-    }
-    if let Some(p) = projected.first() {
-        lines.push(Line::from(vec![
-            l(ctx, "Next "),
-            v(format!("{}–{}", block_rate(p.min_rate), block_rate(p.max_rate))),
-            dot(ctx),
-            l(ctx, "median "),
-            v(block_rate(p.median_rate)),
-        ]));
-    }
     lines
 }
 
@@ -811,4 +900,55 @@ fn download(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     lines.push(Line::raw(""));
     lines.push(Line::styled("The mempool returns once the node has caught up.", ctx.styles.label));
     put(frame, area, block, lines);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The panels and their areas in a terminal `width` × `height`, the footer's row left out.
+    fn at(width: u16, height: u16) -> Areas {
+        areas(Rect::new(0, 0, width, height - 1))
+    }
+
+    /// The panels placed, in the order they are listed.
+    fn panels(areas: &Areas) -> Vec<Panel> {
+        areas.panels.iter().map(|&(panel, _)| panel).collect()
+    }
+
+    /// The rule at the sizes it was set by.
+    #[test]
+    fn layout_rule() {
+        use Panel::{Core, Events, Mempool, Network, Networks, System, Traffic};
+        // One column on the right.
+        let a = at(120, 40);
+        assert_eq!(panels(&a), [System, Core, Network, Traffic, Events]);
+        assert_eq!(a.star, Rect::new(0, 0, 88, 39));
+        // A column on each side, Traffic at the bottom left and Recent events at the bottom right.
+        assert_eq!(panels(&at(160, 48)), [System, Core, Mempool, Traffic, Networks, Network, Events]);
+        // Three columns: all but Recent events on the left, Recent events twice as wide.
+        let a = at(240, 67);
+        assert_eq!(panels(&a), [System, Core, Mempool, Networks, Network, Traffic, Events]);
+        assert_eq!(a.panels.last().map(|&(_, r)| r), Some(Rect::new(176, 0, 64, 66)));
+        // Bands: three panels above, three below.
+        let a = at(100, 60);
+        assert_eq!(panels(&a), [System, Core, Mempool, Network, Traffic, Events]);
+        assert_eq!(a.star, Rect::new(0, 9, 100, 50 - 9));
+        // Tall and narrow: four bands, two above; the star keeps the rows its width uses, and
+        // Recent events takes the rest.
+        let a = at(60, 90);
+        assert_eq!(panels(&a), [System, Core, Mempool, Networks, Network, Traffic, Events]);
+        assert_eq!(a.star, Rect::new(0, 18, 60, 24));
+        assert_eq!(a.panels.last().map(|&(_, r)| r), Some(Rect::new(0, 51, 60, 38)));
+        // The star alone below the status line.
+        let a = at(80, 24);
+        assert!(a.panels.is_empty());
+        assert_eq!((a.status, a.star), (Some(Rect::new(0, 0, 80, 1)), Rect::new(0, 1, 80, 22)));
+    }
+
+    /// Panels that don't fit leave in their order: here a column too short for more than two.
+    #[test]
+    fn panels_leave_in_order() {
+        assert_eq!(panels(&at(160, 23)), [Panel::System, Panel::Core, Panel::Events]);
+    }
 }

@@ -13,10 +13,10 @@ expression: "render(&app, width, height)"
 │      1 full   ipv4  198.51.100.1                 Satoshi:30.2.0   100  112M   42M   4h    ⣿⣿⣿⣶⣶⣦⣤⣤⣄⣀⣀⣀⣀⣀⣤⣤⣤⣶⣶⣾ ││ Client   Knots:20251010 · protocol 70016   │
 │ ▶   11 in     ipv4  203.0.113.11                 Knots:20251010   100  145M  872M  14h    ⣴⣶⣶⣾⣿⣿⣷⣶⣶⣦⣤⣤⣀⣀⣀⣀⣀⣀⣤⣤ ││          connected 14h 05m                 │
 │      2 full   ipv4  198.51.100.2                 Satoshi:29.1.0   150  210M   79M   5h v2 ⣀⣀⣠⣤⣤⣴⣶⣶⣿⣿⣿⣶⣶⣶⣤⣤⣄⣀⣀⣀ ││ Ping     100 ms (min 80 ms) · offset 0 s   │
-│     12 in     onion (inbound onion)              Satoshi:31.0.0   150  234M  311M  15h v2 ⣄⣀⣀⣀⣀⣀⣠⣤⣤⣶⣶⣶⣿⣿⣿⣶⣶⣦⣤⣤ ││ Synced   headers 900,000 · blocks 900,000  │
+│     12 in     onion (inbound onion)              Satoshi:31.0.0   150  234M  311M  15h v2 ⣄⣀⣀⣀⣀⣀⣠⣤⣤⣶⣶⣶⣿⣿⣿⣶⣶⣦⣤⣤ ││ Synced   headers 900,018 · blocks 900,018  │
 │      3 full   ipv4  198.51.100.3                 Knots:20251010   200  335M   31M   6h    ⣶⣶⣦⣤⣤⣀⣀⣀⣀⣀⣀⣤⣤⣴⣶⣶⣾⣿⣿⣷ ││          in flight 0                       │
-│     13 in     onion (inbound onion)              Satoshi:30.2.0   200  332M  664M  16h    ⣿⣿⣿⣷⣶⣶⣤⣤⣤⣀⣀⣀⣀⣀⣠⣤⣤⣴⣶⣶ ││ Last     send 4s · recv 4s · block 10m     │
-│      4 full   onion peer04peer0…04peer04pe.onion Satoshi:31.0.0   250  487M   73M   7h v2 ⣤⣤⣶⣶⣶⣿⣿⣿⣶⣶⣦⣤⣤⣄⣀⣀⣀⣀⣀⣠ ││          tx 33s                            │
+│     13 in     onion (inbound onion)              Satoshi:30.2.0   200  332M  664M  16h    ⣿⣿⣿⣷⣶⣶⣤⣤⣤⣀⣀⣀⣀⣀⣠⣤⣤⣴⣶⣶ ││ Last     send 4s · recv 4s · block 26m     │
+│      4 full   onion peer04peer0…04peer04pe.onion Satoshi:31.0.0   250  487M   73M   7h v2 ⣤⣤⣶⣶⣶⣿⣿⣿⣶⣶⣦⣤⣤⣄⣀⣀⣀⣀⣀⣠ ││          tx 5s                             │
 │     14 in     ipv6  2001:db8::14                 Satoshi:29.1.0   250  441M  1.0G  17h v2 ⣀⣀⣀⣤⣤⣤⣶⣶⣾⣿⣿⣷⣶⣶⣦⣤⣤⣀⣀⣀ ││ Relay    tx yes · addresses yes            │
 │      5 full   ipv4  198.51.100.5                 Satoshi:30.2.0   300  111M  125M   8h    ⣤⣤⣀⣀⣀⣀⣀⣠⣤⣤⣴⣶⣶⣿⣿⣿⣷⣶⣶⣤ ││          fee filter 1.00 sat/vB            │
 │     15 in     ipv4  203.0.113.15                 Knots:20251010   300   93M  373M  18h    ⣶⣶⣶⣤⣤⣄⣀⣀⣀⣀⣀⣠⣤⣤⣶⣶⣶⣿⣿⣿ ││ BIP152   hb to no · from no                │
