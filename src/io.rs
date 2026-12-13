@@ -14,6 +14,8 @@ use std::fs::File;
 use std::io::{self as stdio, Read};
 use std::path::{Path, PathBuf};
 
+use zeroize::Zeroizing;
+
 use crate::sanitize;
 
 /// Why a limited read failed.
@@ -137,6 +139,31 @@ pub fn read_file_to_string(path: &Path, limit: u64) -> Result<String, FileError>
     String::from_utf8(bytes).map_err(|_| FileError { path: path.to_path_buf(), error: ReadError::NotUtf8 })
 }
 
+/// Like [`read_file_to_string`], for a file holding a secret, such as `bitcoin.conf` with its
+/// `rpcpassword`: read into one buffer allocated for the whole limit up front, so growing it leaves
+/// no copy behind, and wiped when dropped, after an error too.
+pub fn read_file_to_secret_string(path: &Path, limit: u64) -> Result<Zeroizing<String>, FileError> {
+    let fail = |error| FileError { path: path.to_path_buf(), error };
+    let limit = limit.min(crate::limits::IN_MEMORY_BYTES);
+    let file = open_regular(path).map_err(fail)?;
+    let capacity = usize::try_from(limit.saturating_add(1)).map_err(|_| fail(ReadError::TooLarge { limit }))?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
+    // One byte more than allowed fits too: if it arrives, the file is too large.
+    #[expect(clippy::disallowed_methods, reason = "bounded by take(), into a buffer that already holds it")]
+    let read = file.take(limit.saturating_add(1)).read_to_end(&mut bytes);
+    read.map_err(|error| fail(ReadError::Io(error)))?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
+        return Err(fail(ReadError::TooLarge { limit }));
+    }
+    match String::from_utf8(std::mem::take(&mut *bytes)) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(error) => {
+            drop(Zeroizing::new(error.into_bytes()));
+            Err(fail(ReadError::NotUtf8))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +178,24 @@ mod tests {
     #[test]
     fn input_at_the_limit_is_read() {
         assert_eq!(read_limited(Cursor::new(b"12345"), 5).unwrap(), b"12345");
+    }
+
+    /// A file with a secret reads as the plain reader does: whole up to the limit, refused past it
+    /// or when it isn't UTF-8.
+    #[test]
+    fn secret_string_files() {
+        let dir = crate::test_util::TempDir::new("io-secret");
+        let path = dir.path().join("bitcoin.conf");
+        #[expect(clippy::disallowed_methods, reason = "the test writes the files to read")]
+        let write = |bytes: &[u8]| std::fs::write(&path, bytes).unwrap();
+        write(b"rpcpassword=s3cret\n");
+        assert_eq!(read_file_to_secret_string(&path, 19).unwrap().as_str(), "rpcpassword=s3cret\n");
+        assert!(matches!(
+            read_file_to_secret_string(&path, 18),
+            Err(FileError { error: ReadError::TooLarge { .. }, .. })
+        ));
+        write(b"rpcpassword=\xff\n");
+        assert!(matches!(read_file_to_secret_string(&path, 100), Err(FileError { error: ReadError::NotUtf8, .. })));
     }
 
     /// One byte over the limit is refused.

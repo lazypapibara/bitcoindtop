@@ -15,6 +15,8 @@ use std::fmt;
 use std::path::Path;
 
 use super::Network;
+use zeroize::Zeroizing;
+
 use crate::io::{self, FileError, ReadError};
 use crate::limits;
 
@@ -29,8 +31,8 @@ const KNOWN: [&str; 7] =
 /// The settings of `bitcoin.conf` that apply to one network.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Conf {
-    /// Each known option's value.
-    values: HashMap<String, String>,
+    /// Each known option's value, wiped when dropped: `rpcpassword` is among them.
+    values: HashMap<String, Zeroizing<String>>,
 }
 
 impl fmt::Debug for Conf {
@@ -45,7 +47,7 @@ impl fmt::Debug for Conf {
 impl Conf {
     /// The value of `option`, if set.
     pub fn get(&self, option: &str) -> Option<&str> {
-        self.values.get(option).map(String::as_str)
+        self.values.get(option).map(|value| value.as_str())
     }
 }
 
@@ -85,7 +87,7 @@ impl std::error::Error for ConfError {
 
 /// Reads `path` for `network`. A missing file is no settings, as for Bitcoin Core.
 pub fn read(path: &Path, network: Network) -> Result<Conf, ConfError> {
-    match io::read_file_to_string(path, limits::BITCOIN_CONF_BYTES) {
+    match io::read_file_to_secret_string(path, limits::BITCOIN_CONF_BYTES) {
         Ok(text) => parse(&text, network),
         Err(FileError { error: ReadError::Io(error), .. }) if error.kind() == std::io::ErrorKind::NotFound => {
             Ok(Conf::default())
@@ -97,8 +99,8 @@ pub fn read(path: &Path, network: Network) -> Result<Conf, ConfError> {
 /// Reads the text of a `bitcoin.conf` for `network`.
 pub fn parse(text: &str, network: Network) -> Result<Conf, ConfError> {
     let wanted = network.section();
-    let mut top: HashMap<String, String> = HashMap::new();
-    let mut scoped: HashMap<String, String> = HashMap::new();
+    let mut top: HashMap<String, Zeroizing<String>> = HashMap::new();
+    let mut scoped: HashMap<String, Zeroizing<String>> = HashMap::new();
     let mut section = String::new();
     for (number, line) in text.lines().enumerate() {
         if line.len() > limits::BITCOIN_CONF_LINE_BYTES {
@@ -128,9 +130,9 @@ pub fn parse(text: &str, network: Network) -> Result<Conf, ConfError> {
         } else {
             continue;
         };
-        target.entry(key.to_owned()).or_insert_with(|| value.to_owned());
+        target.entry(key.to_owned()).or_insert_with(|| Zeroizing::new(value.to_owned()));
     }
-    let mut values: HashMap<String, String> =
+    let mut values: HashMap<String, Zeroizing<String>> =
         top.into_iter().filter(|(key, _)| network == Network::Main || !NETWORK_ONLY.contains(&key.as_str())).collect();
     values.extend(scoped);
     Ok(Conf { values })

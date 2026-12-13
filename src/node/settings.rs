@@ -208,7 +208,17 @@ pub fn resolve(requested: &Requested, env: impl Fn(&str) -> Option<OsString>) ->
             user => user,
         },
     };
-    let password = text("BITCOIN_RPC_PASSWORD").map(Secret::new);
+    // Taken whole into a Secret when it is UTF-8, as it nearly always is; otherwise its bytes are
+    // wiped once converted.
+    let password = env("BITCOIN_RPC_PASSWORD").filter(|v| !v.is_empty()).map(|value| {
+        match String::from_utf8(value.into_encoded_bytes()) {
+            Ok(text) => Secret::new(text),
+            Err(error) => {
+                let bytes = zeroize::Zeroizing::new(error.into_bytes());
+                Secret::new(String::from_utf8_lossy(&bytes).into_owned())
+            }
+        }
+    });
     let password = match (user, password) {
         (Some(user), Some(password)) => Some((user, password)),
         (Some(_), None) | (None, Some(_)) => {

@@ -127,17 +127,23 @@ pub fn enabled(level: Level) -> bool {
 /// Writes one record through the process's logger, if there is one. Use the macros instead: they
 /// check [`enabled`] first and fill in the target.
 pub fn write(level: Level, target: &str, args: fmt::Arguments<'_>) {
+    let to_file = level as u8 <= MAX_LEVEL.load(Ordering::Relaxed);
+    if level > Level::Warning && !to_file {
+        return;
+    }
+    // Formatted once for both, and wiped once written, in case a secret was formatted into it.
+    let raw = Zeroizing::new(fmt::format(args));
     if level <= Level::Warning {
         // Masked like the file's records; without the secrets' lock, the message is withheld.
-        let message = try_mask(&args.to_string()).unwrap_or_else(|| "(message withheld)".to_owned());
+        let message = try_mask(&raw).unwrap_or_else(|| "(message withheld)".to_owned());
         let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         recent::record(level, target, message, time);
     }
-    if level as u8 > MAX_LEVEL.load(Ordering::Relaxed) {
+    if !to_file {
         return;
     }
     if let Some(logger) = LOGGER.get() {
-        logger.log(level, target, args);
+        logger.log_text(level, target, &raw);
         if logger.failed() {
             // The file can't be written any more: stop formatting records nobody will see.
             MAX_LEVEL.store(0, Ordering::Relaxed);
@@ -304,8 +310,12 @@ impl Logger {
     /// Writes one record now, from the calling thread.
     pub fn log(&self, level: Level, target: &str, args: fmt::Arguments<'_>) {
         // Wiped once written, in case a secret was formatted into it by mistake.
-        let message = Zeroizing::new(fmt::format(args));
-        let message = cut(mask(&message));
+        self.log_text(level, target, &Zeroizing::new(fmt::format(args)));
+    }
+
+    /// Like [`Logger::log`] for a message already formatted, `raw`: masked, cut and written.
+    fn log_text(&self, level: Level, target: &str, raw: &str) {
+        let message = cut(mask(raw));
         self.write_record(&mut self.lock(), level, target, &message, Instant::now(), SystemTime::now());
     }
 

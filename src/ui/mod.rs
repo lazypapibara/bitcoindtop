@@ -102,12 +102,26 @@ pub fn run<R: crate::rpc::Rpc + Send + 'static>(setup: &Setup, status: Status, s
     let (system_interval, intervals) = mpsc::channel();
     let host_details = Arc::new(AtomicBool::new(app.screen == Screen::Node));
     crate::collector::spawn_system(sources.datadir, interval, intervals, Arc::clone(&host_details), updates.clone())?;
-    crate::collector::spawn_price(sources.price, updates)?;
+    let (stop_price, price_stop) = mpsc::channel();
+    let price = crate::collector::spawn_price(sources.price, updates, price_stop)?;
     let channels = tui::Channels {
         updates: &received,
         commands: &commands,
         system_interval: &system_interval,
         host_details: &host_details,
     };
-    tui::run(&mut app, &theme, setup.symbols, &channels, !query.complete)
+    let result = tui::run(&mut app, &theme, setup.symbols, &channels, !query.complete);
+    // Wakes the price thread from its wait, so it ends and wipes its credentials before the process
+    // does; one in the middle of a fetch isn't waited for longer than a moment.
+    drop(stop_price);
+    if let Some(price) = price {
+        let deadline = std::time::Instant::now() + PRICE_STOP_WAIT;
+        while !price.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    result
 }
+
+/// How long the dashboard waits, on closing, for the price thread to end.
+const PRICE_STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(250);

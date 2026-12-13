@@ -1007,8 +1007,16 @@ pub fn spawn_system(
 }
 
 /// Fetches the price on its own thread along `route`: once at start, then every five
-/// minutes with a random spread, until the UI goes away. Nothing runs when the route is off.
-pub fn spawn_price(route: crate::price::Route, updates: SyncSender<Update>) -> io::Result<Option<JoinHandle<()>>> {
+/// minutes with a random spread, until the UI goes away or `stop` is closed, which also ends the
+/// wait between two fetches. Nothing runs when the route is off.
+///
+/// The thread's SOCKS credentials are a [`crate::secret::Secret`], wiped when the thread ends: a
+/// thread still asleep when the process exits would never wipe them.
+pub fn spawn_price(
+    route: crate::price::Route,
+    updates: SyncSender<Update>,
+    stop: Receiver<()>,
+) -> io::Result<Option<JoinHandle<()>>> {
     use crate::net::connector::Connector;
     use crate::net::socks::Credentials;
     if matches!(route, crate::price::Route::Off(_)) {
@@ -1030,7 +1038,10 @@ pub fn spawn_price(route: crate::price::Route, updates: SyncSender<Update>) -> i
                 return;
             }
             let random = crate::rand::u64().unwrap_or(0);
-            std::thread::sleep(crate::price::next_refresh(random));
+            if let Err(RecvTimeoutError::Disconnected) | Ok(()) = stop.recv_timeout(crate::price::next_refresh(random))
+            {
+                return;
+            }
         }
     })
     .map(Some)
@@ -1108,6 +1119,26 @@ mod tests {
         assert_eq!(overview.updated, Some(clock.load(Ordering::SeqCst)));
         assert!(!overview.failing);
         assert_eq!(overview.failures, 0);
+    }
+
+    /// The price thread ends as soon as its stop channel closes, between two fetches, rather than
+    /// sleeping out the five minutes with its credentials.
+    #[test]
+    fn price_thread_stops() {
+        let route = crate::price::Route::Local {
+            endpoint: crate::net::addr::parse_host_port("127.0.0.1:1").unwrap(),
+            path: "/api/v1/prices".to_owned(),
+        };
+        let (updates, received) = std::sync::mpsc::sync_channel(1);
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let thread = spawn_price(route, updates, stopped).unwrap().unwrap();
+        assert!(matches!(received.recv_timeout(Duration::from_secs(10)), Ok(Update::Price(Err(_)))));
+        drop(stop);
+        let start = Instant::now();
+        while !thread.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(5), "the price thread didn't stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// A new tip is timed when it is read, but not the one found by the first read.
