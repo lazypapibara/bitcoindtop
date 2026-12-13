@@ -92,18 +92,22 @@ impl Connector {
         Self { endpoints, resolved: Mutex::new(HashMap::new()) }
     }
 
-    /// The addresses of `endpoint` for `purpose`: resolved at most once every
-    /// [`limits::RESOLVE_KEEP`], and at most [`limits::CONNECT_ADDRESSES`] of them.
+    /// The addresses `purpose` may connect to for `endpoint`: resolved at most once every
+    /// [`limits::RESOLVE_KEEP`], and at most [`limits::CONNECT_ADDRESSES`] of them. Only allowed
+    /// addresses are kept, so a refusal is looked up again on the next call, in case the name has
+    /// been corrected.
     fn addresses(&self, purpose: Purpose, endpoint: &HostPort) -> Result<Vec<SocketAddr>, ConnectError> {
-        let mut cache = self.resolved.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, addresses)) = cache.get(&purpose)
+        if let Some((at, addresses)) = self.resolved.lock().unwrap_or_else(PoisonError::into_inner).get(&purpose)
             && at.elapsed() < limits::RESOLVE_KEEP
         {
             return Ok(addresses.clone());
         }
-        let mut addresses = resolve(endpoint)?;
-        addresses.truncate(limits::CONNECT_ADDRESSES);
-        cache.insert(purpose, (Instant::now(), addresses.clone()));
+        // Looked up without the lock, which a lookup with no timeout could hold for long.
+        let addresses = usable(purpose, endpoint, resolve(endpoint)?)?;
+        self.resolved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(purpose, (Instant::now(), addresses.clone()));
         Ok(addresses)
     }
 }
@@ -123,7 +127,7 @@ impl Connect for Connector {
         }
         .ok_or(ConnectError::NotConfigured(purpose))?;
         let (connect_timeout, read_timeout) = timeouts(purpose);
-        let addresses = allowed_addresses(purpose, endpoint, self.addresses(purpose, endpoint)?)?;
+        let addresses = self.addresses(purpose, endpoint)?;
         let mut last_error = None;
         for address in addresses {
             match open(address, connect_timeout, read_timeout) {
@@ -192,6 +196,14 @@ fn allowed_addresses(
         });
     }
     Ok(local)
+}
+
+/// The first [`limits::CONNECT_ADDRESSES`] of the addresses `purpose` may connect to among
+/// `resolved`: filtered first, so a local address after several others isn't cut off.
+fn usable(purpose: Purpose, endpoint: &HostPort, resolved: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, ConnectError> {
+    let mut addresses = allowed_addresses(purpose, endpoint, resolved)?;
+    addresses.truncate(limits::CONNECT_ADDRESSES);
+    Ok(addresses)
 }
 
 /// Connects to `address` and sets the timeouts.
@@ -297,6 +309,21 @@ mod tests {
         let error = connector.connect(Purpose::LocalPrice).err().unwrap();
         assert!(matches!(error, ConnectError::Refused { .. }), "{error}");
         assert!(error.to_string().contains("doesn't resolve to a local address"));
+        // Nothing refused is kept: the name is looked up again next time.
+        assert!(connector.resolved.lock().unwrap().is_empty());
+    }
+
+    /// Addresses are filtered before they are cut to the few tried: a local one after several
+    /// public ones is still tried.
+    #[test]
+    fn filtered_before_cut() {
+        let endpoint = parse_host_port("prices.lan:80").unwrap();
+        let mut resolved: Vec<SocketAddr> =
+            (1..=limits::CONNECT_ADDRESSES + 2).map(|n| format!("203.0.113.{n}:80").parse().unwrap()).collect();
+        let private: SocketAddr = "10.0.0.5:80".parse().unwrap();
+        resolved.push(private);
+        assert_eq!(usable(Purpose::LocalPrice, &endpoint, resolved.clone()).unwrap(), vec![private]);
+        assert_eq!(usable(Purpose::Rpc, &endpoint, resolved).unwrap().len(), limits::CONNECT_ADDRESSES);
     }
 
     /// Onion names are never looked up locally.
