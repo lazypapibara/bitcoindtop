@@ -1,10 +1,15 @@
 //! Hosts, ports and which addresses count as local.
 //!
 //! An address is *local* when traffic to it stays on this machine or the local network: loopback,
-//! the private IPv4 ranges, the shared range used by carrier-grade NAT and overlay networks such as
-//! Tailscale, link-local addresses, and IPv6 unique local addresses. A price source must be local or
-//! an onion service; an RPC host that isn't local gets a warning, since its credentials would cross
-//! other networks unencrypted.
+//! the private IPv4 ranges, IPv6 link-local and unique local addresses. Two IPv4 ranges are left
+//! out though they look local: the shared range of carrier-grade NAT, 100.64.0.0/10, which an
+//! internet provider shares among its customers and overlay networks such as Tailscale reuse, and
+//! link-local 169.254.0.0/16, where cloud hosts answer with their metadata services. A price source
+//! must be local or an onion service; an RPC host that isn't local needs `--allow-remote-rpc`, since
+//! its credentials would cross other networks unencrypted.
+//!
+//! A host name's final dot, as in `localhost.`, is dropped when it is read, so a name has one form
+//! wherever it is compared.
 
 // Code reading outside input: no unchecked arithmetic.
 #![deny(clippy::arithmetic_side_effects)]
@@ -93,7 +98,8 @@ pub fn parse_host(text: &str) -> Result<Host, AddrError> {
         return Ok(Host::Ip(IpAddr::V4(ip)));
     }
     if is_valid_name(text) {
-        return Ok(Host::Name(text.to_ascii_lowercase()));
+        let name = text.strip_suffix('.').unwrap_or(text);
+        return Ok(Host::Name(name.to_ascii_lowercase()));
     }
     Err(AddrError { given: text.to_owned(), problem: "is not an IP address or a host name" })
 }
@@ -113,9 +119,10 @@ pub fn is_valid_name(name: &str) -> bool {
         })
 }
 
-/// Whether `name` is a version 3 onion service address: 56 base32 characters and `.onion`.
-/// Version 2 addresses have been retired by Tor and are refused.
+/// Whether `name` is a version 3 onion service address: 56 base32 characters and `.onion`, with or
+/// without a final dot. Version 2 addresses have been retired by Tor and are refused.
 pub fn is_onion(name: &str) -> bool {
+    let name = name.strip_suffix('.').unwrap_or(name);
     let Some(label) = name.to_ascii_lowercase().strip_suffix(".onion").map(str::to_owned) else {
         return false;
     };
@@ -140,14 +147,9 @@ pub fn is_local(ip: IpAddr) -> bool {
     }
 }
 
-/// [`is_local`] for IPv4.
+/// [`is_local`] for IPv4: loopback and the private ranges, not the shared or link-local ones.
 fn is_local_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        // Shared address space, 100.64.0.0/10 (RFC 6598): carrier-grade NAT and overlay networks.
-        || (a == 100 && (64..128).contains(&b))
+    ip.is_loopback() || ip.is_private()
 }
 
 /// Whether `host` is local: a local IP address, or the name `localhost`. Other names would need a
@@ -155,6 +157,16 @@ fn is_local_v4(ip: Ipv4Addr) -> bool {
 pub fn is_local_host(host: &Host) -> bool {
     match host {
         Host::Ip(ip) => is_local(*ip),
+        Host::Name(name) => name == "localhost",
+    }
+}
+
+/// Whether `host` is this machine: a loopback address, IPv4 too when written as IPv6
+/// (`::ffff:127.0.0.1`), or the name `localhost`.
+pub fn is_loopback_host(host: &Host) -> bool {
+    match host {
+        Host::Ip(IpAddr::V4(ip)) => ip.is_loopback(),
+        Host::Ip(IpAddr::V6(ip)) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
         Host::Name(name) => name == "localhost",
     }
 }
@@ -209,9 +221,6 @@ mod tests {
             "172.16.0.1",
             "172.31.255.254",
             "192.168.0.1",
-            "169.254.1.1",
-            "100.64.0.1",
-            "100.127.255.254",
             "::1",
             "fd12:3456::1",
             "fe80::1",
@@ -219,12 +228,49 @@ mod tests {
         ] {
             assert!(is_local(local.parse().unwrap()), "{local}");
         }
-        for public in
-            ["203.0.113.5", "198.51.100.1", "172.32.0.1", "100.128.0.1", "8.8.8.8", "2001:db8::1", "::ffff:203.0.113.5"]
-        {
+        // Carrier-grade NAT and IPv4 link-local, where cloud metadata services answer, are not.
+        for public in [
+            "203.0.113.5",
+            "198.51.100.1",
+            "172.32.0.1",
+            "100.128.0.1",
+            "8.8.8.8",
+            "2001:db8::1",
+            "::ffff:203.0.113.5",
+            "100.64.0.1",
+            "100.127.255.254",
+            "169.254.169.254",
+            "::ffff:100.64.0.1",
+        ] {
             assert!(!is_local(public.parse().unwrap()), "{public}");
         }
         assert!(is_local_host(&Host::Name("localhost".into())));
         assert!(!is_local_host(&Host::Name("node.lan".into())));
+    }
+
+    /// A final dot is dropped when a name is read, so `localhost.` is `localhost` everywhere; an
+    /// onion name keeps being one with it.
+    #[test]
+    fn final_dot() {
+        assert_eq!(parse_host("localhost."), Ok(Host::Name("localhost".into())));
+        assert_eq!(parse_host("LocalHost.").map(|host| is_local_host(&host)), Ok(true));
+        assert_eq!(parse_host_port("localhost.:8332").unwrap().to_string(), "localhost:8332");
+        assert!(parse_host(".").is_err() && parse_host("a..").is_err());
+        let onion = "mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion";
+        assert!(is_onion(&format!("{onion}.")));
+        assert_eq!(parse_host(&format!("{onion}.")), Ok(Host::Name(onion.into())));
+    }
+
+    /// This machine: loopback in each form, and `localhost`.
+    #[test]
+    fn loopback_hosts() {
+        for this in ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"] {
+            assert!(is_loopback_host(&Host::Ip(this.parse().unwrap())), "{this}");
+        }
+        assert!(is_loopback_host(&parse_host("localhost.").unwrap()));
+        for other in ["10.0.0.1", "::ffff:10.0.0.1", "fe80::1"] {
+            assert!(!is_loopback_host(&Host::Ip(other.parse().unwrap())), "{other}");
+        }
+        assert!(!is_loopback_host(&Host::Name("node.lan".into())));
     }
 }
