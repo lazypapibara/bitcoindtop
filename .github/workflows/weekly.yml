@@ -66,7 +66,7 @@ jobs:
           git show "$tag:Cargo.lock" > "$RUNNER_TEMP/release.lock"
           cargo audit --deny warnings --file "$RUNNER_TEMP/release.lock"
 
-  # The minimum Rust version only changes when Cargo.toml does, so once a week is enough.
+  # The minimum Rust version, also built by CI whenever Cargo.toml or Cargo.lock changes.
   msrv:
     name: Minimum Rust version
     runs-on: ubuntu-24.04
