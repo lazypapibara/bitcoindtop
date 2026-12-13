@@ -6,8 +6,8 @@ name: CI
 # already was, and the weekly workflow checks `main` with fresh advisories and the minimum Rust version.
 # Every change to the code is also built with the minimum Rust version, in a job of its own, since
 # new code or a dependency update can need a newer Rust than the pinned toolchain shows.
-# Everything runs in one job, so Rust and the dependencies are set up once; the dependency
-# downloads and build outputs are cached between runs, keyed on Cargo.lock.
+# The checks run in one job, so Rust and the dependencies are set up once; each job caches its
+# dependency downloads and build outputs between runs, keyed on the compiler and Cargo.lock.
 # Supply-chain rules: actions are pinned to a commit SHA (the version is in the comment), the token is
 # read-only, checkout keeps no credentials, tools are installed from crates.io with --locked at pinned
 # versions, and every cargo command uses --locked so Cargo.lock is exactly what is built. The runner
