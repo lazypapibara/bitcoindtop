@@ -18,7 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::app::App;
-use super::common::{self, Ctx, FRAME, dot, fg, kv, l, network_name, points, put, scaled, share, v};
+use super::common::{self, Ctx, DISK, FRAME, dot, fg, kv, l, network_name, points, put, share, v};
 use super::layout::{self, Need};
 use super::term::color::TermColor;
 use super::theme::Theme;
@@ -322,11 +322,11 @@ fn show(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, part: Part, wide: bool
     let read = points(ctx, &ctx.app.disk_read, 1, width * 2);
     let written = points(ctx, &ctx.app.disk_write, 1, width * 2);
     if rows >= 2 && !read.is_empty() {
-        let top = peak(&read).max(peak(&written)).max(1.0);
+        let top = peak(&read).max(peak(&written));
         let down = rows / 2;
         lines.push(Line::raw(""));
         let graph = |values: &[f64], height, gradient, direction| {
-            widgets::graph(&scaled(values, top), width, height, gradient, direction, ctx.symbols)
+            widgets::graph(&DISK.fractions(values, top, height), width, height, gradient, direction, ctx.symbols)
         };
         lines.extend(graph(&read, rows - down, &ctx.theme.download_graph, Direction::Up));
         lines.extend(graph(&written, down, &ctx.theme.upload_graph, Direction::Down));

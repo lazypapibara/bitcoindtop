@@ -275,10 +275,46 @@ pub(super) fn share(part: u64, whole: u64) -> f64 {
     if whole == 0 { 0.0 } else { part as f64 / whole as f64 }
 }
 
-/// `value` as a fraction of the largest of `values`, for graphs.
-pub(super) fn scaled(values: &[f64], top: f64) -> Vec<f64> {
-    let top = if top > 0.0 { top } else { 1.0 };
-    values.iter().map(|value| value / top).collect()
+/// A logarithmic scale for rates in bytes a second, from a fixed floor to a top that grows tenfold
+/// at a time only when a rate shown goes past it. A burst then neither flattens the rest of a
+/// graph to nothing nor moves the scale: the same rate keeps its height.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RateScale {
+    /// The rate at the baseline.
+    floor: f64,
+    /// The rate at the top, before a higher one raises it.
+    top: f64,
+}
+
+/// The node's traffic: 1 kB/s to 10 MB/s.
+pub(super) const NODE_TRAFFIC: RateScale = RateScale { floor: 1e3, top: 1e7 };
+
+/// One peer's traffic, which is mostly below 1 kB/s: 100 B/s to 10 MB/s.
+pub(super) const PEER_TRAFFIC: RateScale = RateScale { floor: 1e2, top: 1e7 };
+
+/// The disk's reads and writes, which a drive does by the hundred MB/s: 1 kB/s to 1 GB/s.
+pub(super) const DISK: RateScale = RateScale { floor: 1e3, top: 1e9 };
+
+impl RateScale {
+    /// `values` as fractions of a graph `rows` rows tall whose highest rate is `peak`. A rate above
+    /// zero shows at least one dot, so a quiet link isn't drawn as a dead one; a gap stays a gap.
+    pub(super) fn fractions(self, values: &[f64], peak: f64, rows: usize) -> Vec<f64> {
+        let mut top = self.top;
+        // Ends at the latest when `top` reaches infinity, which an infinite peak doesn't pass.
+        while peak > top && top.is_finite() {
+            top *= 10.0;
+        }
+        let span = (top / self.floor).log10();
+        let least = 1.0 / f64::from(u32::try_from(rows.max(1).saturating_mul(4)).unwrap_or(u32::MAX));
+        values
+            .iter()
+            .map(|&value| match value {
+                value if value.is_nan() => value,
+                value if value > 0.0 => ((value / self.floor).log10() / span).max(least),
+                _ => 0.0,
+            })
+            .collect()
+    }
 }
 
 /// `values` scaled to the range they cover, for the history of something that rarely nears zero,
@@ -374,6 +410,28 @@ pub(super) fn whole(value: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rates on a log scale: a burst leaves the quiet rates their height, a gap stays a gap, a
+    /// trickle keeps a dot, and only a rate past the top raises it, tenfold.
+    #[test]
+    fn rate_scale() {
+        let fractions =
+            |values: &[f64], rows| NODE_TRAFFIC.fractions(values, values.iter().copied().fold(0.0, f64::max), rows);
+        let quiet = fractions(&[30e3, 70e3], 14);
+        let burst = fractions(&[30e3, 70e3, 2e6], 14);
+        assert_eq!(quiet, burst.get(..2).unwrap());
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(burst[1], (70.0_f64).log10() / 4.0), "{burst:?}");
+        assert!(close(fractions(&[1e7], 14)[0], 1.0));
+        assert_eq!(fractions(&[0.0], 14), [0.0]);
+        assert!(fractions(&[f64::NAN], 14)[0].is_nan());
+        assert!(close(fractions(&[10.0], 14)[0], 1.0 / 56.0));
+        assert!(close(fractions(&[10.0], 1)[0], 0.25));
+        // 100 MB/s raises the top to 100 MB/s: a fifth of the way per tenfold.
+        assert!(close(fractions(&[10e3, 1e8], 14)[0], 0.2));
+        // An infinite rate ends the search for a top instead of hanging it.
+        assert!(fractions(&[f64::INFINITY], 14)[0].is_finite());
+    }
 
     /// Projected blocks: hundredths under 10 sat/vB, when they would be mined, and the rest.
     #[test]

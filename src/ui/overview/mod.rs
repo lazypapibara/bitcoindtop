@@ -28,8 +28,8 @@ use ratatui::widgets::Paragraph;
 
 use super::app::App;
 use super::common::{
-    Ctx, FRAME, dot, estimate_lines, fee_legend, fg, gib, kv, l, network_color, network_name, none, points, put,
-    ranged, rows, scaled, share, si, steady_natural, stretch, v, whole,
+    Ctx, FRAME, NODE_TRAFFIC, dot, estimate_lines, fee_legend, fg, gib, kv, l, network_color, network_name, none,
+    points, put, ranged, rows, share, si, steady_natural, stretch, v, whole,
 };
 use super::term::color::TermColor;
 use super::theme::Theme;
@@ -825,7 +825,7 @@ fn traffic_history(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
         let top = down_peak.max(up_peak);
         let up_rows = rows / 2;
         lines.extend(widgets::graph(
-            &scaled(&down, top),
+            &NODE_TRAFFIC.fractions(&down, top, rows - up_rows),
             width,
             rows - up_rows,
             &ctx.theme.download_graph,
@@ -833,7 +833,7 @@ fn traffic_history(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
             ctx.symbols,
         ));
         lines.extend(widgets::graph(
-            &scaled(&up, top),
+            &NODE_TRAFFIC.fractions(&up, top, up_rows),
             width,
             up_rows,
             &ctx.theme.upload_graph,
@@ -908,7 +908,7 @@ fn download(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     if let Some(o) = overview {
         let room = inner.saturating_sub(label + 16).min(40);
         let download = points(ctx, &o.histories.download, 1, room * 2);
-        let history = scaled(&download, peak(&download));
+        let history = NODE_TRAFFIC.fractions(&download, peak(&download), 1);
         let mut spans = widgets::trail(&history, room, &ctx.theme.download_graph, ctx.symbols);
         spans.extend([
             v("  "),
