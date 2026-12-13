@@ -4,8 +4,8 @@ name: CI
 # only, a first small job skips the checks, which then count as passed, so such a PR can still merge
 # once the check is required. `main` isn't checked again after a merge: the PR
 # already was, and the weekly workflow checks `main` with fresh advisories and the minimum Rust version.
-# A change to Cargo.toml or Cargo.lock is also built with the minimum Rust version here, since a
-# dependency update can raise it.
+# Every change to the code is also built with the minimum Rust version, in a job of its own, since
+# new code or a dependency update can need a newer Rust than the pinned toolchain shows.
 # Everything runs in one job, so Rust and the dependencies are set up once; the dependency
 # downloads and build outputs are cached between runs, keyed on Cargo.lock.
 # Supply-chain rules: actions are pinned to a commit SHA (the version is in the comment), the token is
@@ -41,7 +41,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
-      deps: ${{ steps.diff.outputs.deps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,10 +50,8 @@ jobs:
         id: diff
         run: |
           code=false
-          deps=false
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
             code=true
-            deps=true
           else
             # Assigned first, so a failing git diff stops the step instead of reading as no change;
             # --no-renames lists both ends of a move, so code moved into docs still counts.
@@ -66,13 +63,9 @@ jobs:
                 LICENSE|CONTRIBUTING.md|assets/*) ;;
                 *) code=true ;;
               esac
-              case "$file" in
-                Cargo.toml|Cargo.lock) deps=true ;;
-              esac
             done
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
-          echo "deps=$deps" | tee -a "$GITHUB_OUTPUT"
 
   checks:
     name: Checks
@@ -256,12 +249,12 @@ jobs:
           # The test fails, rather than passing unrun, if the step above left no BITCOIN_BIN.
           REQUIRE_REGTEST: "1"
 
-  # The rust-version in Cargo.toml, when Cargo.toml or Cargo.lock changes: a dependency update can
-  # need a newer Rust, which the pinned toolchain above, newer than the minimum, wouldn't show.
+  # The rust-version in Cargo.toml: once the pinned toolchain above is newer, code or a dependency
+  # update that needs a newer Rust than the minimum would otherwise pass.
   msrv:
     name: Minimum Rust version
     needs: changes
-    if: needs.changes.outputs.deps == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -269,10 +262,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the rust-version from Cargo.toml
+        id: rust
         run: |
           msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           echo "Minimum Rust version: $msrv"
           rustup toolchain install "$msrv" --profile minimal && rustup default "$msrv"
+          echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+      - name: Cache dependencies and build outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: msrv-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: msrv-${{ runner.os }}-${{ steps.rust.outputs.version }}-
       - run: cargo check --locked --all-targets
 
   # The one check for a ruleset to require: it passes only if the first job
@@ -289,18 +293,15 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
-          DEPS: ${{ needs.changes.outputs.deps }}
           CHECKS: ${{ needs.checks.result }}
           REGTEST: ${{ needs.regtest.result }}
           MSRV: ${{ needs.msrv.result }}
         run: |
-          echo "changes: $CHANGES, code changed: $CODE, dependencies changed: $DEPS"
+          echo "changes: $CHANGES, code changed: $CODE"
           echo "checks: $CHECKS, regtest: $REGTEST, minimum Rust version: $MSRV"
           [ "$CHANGES" = "success" ] || exit 1
           if [ "$CODE" = "true" ]; then
             [ "$CHECKS" = "success" ] || exit 1
             [ "$REGTEST" = "success" ] || exit 1
-          fi
-          if [ "$DEPS" = "true" ]; then
             [ "$MSRV" = "success" ] || exit 1
           fi
