@@ -13,3 +13,4 @@ pub mod node;
 pub mod peers;
 pub mod projected;
 pub mod rates;
+pub mod star;
