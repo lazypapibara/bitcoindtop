@@ -46,16 +46,19 @@ pub fn query_palette(in_tmux: bool, timeout: Duration) -> io::Result<Query> {
     let mut out = stdout.lock();
     out.write_all(palette::query(in_tmux).as_bytes())?;
     out.flush()?;
-    let (replies, complete) = read_replies(input, in_tmux, timeout)?;
-    // Whatever else is queued, a reply's tail included, is dropped rather than read as keys later.
+    let read = read_replies(input, in_tmux, timeout);
+    // Whatever else is queued, a reply's tail included, is dropped rather than read as keys later,
+    // also when reading failed.
     if let Err(error) = tcflush(input, QueueSelector::IFlush) {
         crate::debug!("couldn't discard the terminal's input after the palette query: {error}");
     }
+    let (replies, complete) = read?;
     Ok(Query { palette: palette::parse(&replies), complete })
 }
 
 /// Reads replies from `input` until the end marker, every colour, the byte limit or `timeout`;
-/// returns them and whether they ended (the end marker or every colour), rather than the wait.
+/// returns them and whether they ended (the end marker or every colour), rather than the wait. A
+/// signal, such as a window resize, interrupts neither the wait nor the read.
 fn read_replies(input: BorrowedFd<'_>, in_tmux: bool, timeout: Duration) -> io::Result<(Vec<u8>, bool)> {
     let deadline = Instant::now() + timeout;
     let limit = usize::try_from(limits::TERMINAL_REPLY_BYTES).unwrap_or(4096);
@@ -66,13 +69,23 @@ fn read_replies(input: BorrowedFd<'_>, in_tmux: bool, timeout: Duration) -> io::
         if left.is_zero() {
             break;
         }
-        let wait = Timespec { tv_sec: 0, tv_nsec: i64::from(left.subsec_nanos()) };
+        let wait = Timespec {
+            tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(left.subsec_nanos()),
+        };
         let mut fds = [PollFd::new(&input, PollFlags::IN)];
-        if poll(&mut fds, Some(&wait))? == 0 {
-            break;
+        match poll(&mut fds, Some(&wait)) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
         }
         let room = chunk.len().min(limit - replies.len());
-        let n = rustix::io::read(input, chunk.get_mut(..room).unwrap_or_default())?;
+        let n = match rustix::io::read(input, chunk.get_mut(..room).unwrap_or_default()) {
+            Ok(n) => n,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        };
         if n == 0 {
             break;
         }
@@ -117,5 +130,25 @@ impl Drop for RawMode<'_> {
         if let Err(error) = tcsetattr(self.fd, OptionalActions::Now, &self.saved) {
             crate::warn!("couldn't restore the terminal's settings after the palette query: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wait of more than a second waits the whole time: a reply after one second still arrives.
+    #[test]
+    fn waits_past_a_second() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let writing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1100));
+            writer.write_all(b"\x1b[?62;22c").unwrap();
+        });
+        let start = Instant::now();
+        let (replies, complete) = read_replies(reader.as_fd(), false, Duration::from_secs(5)).unwrap();
+        writing.join().unwrap();
+        assert!(complete, "{replies:?} after {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(4));
     }
 }
