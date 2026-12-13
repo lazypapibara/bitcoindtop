@@ -324,8 +324,10 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
         })
     };
     if let Some(rect) = panel(bx, by, centre_width, CENTRE_HEIGHT) {
-        // Lit as the lines that carry a block, for a while after a new one.
-        let lit = overview.new_block_at.is_some_and(|at| ctx.app.now.saturating_sub(at) < NEW_BLOCK_LIT);
+        // Lit as the lines that carry a block, for a while after a new one; not when the clock has
+        // gone back past it, which would keep it lit for as long as the step.
+        let lit =
+            overview.new_block_at.is_some_and(|at| ctx.app.now.checked_sub(at).is_some_and(|age| age < NEW_BLOCK_LIT));
         if lit {
             ctx.app.ticking.set(true);
         }

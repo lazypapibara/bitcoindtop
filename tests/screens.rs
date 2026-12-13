@@ -760,6 +760,10 @@ fn new_block_lights_the_node() {
     let unlit = lit_cells(&app);
     assert!(lit >= unlit + 20, "{lit} lit, {unlit} not");
     assert!(!app.ticking.get());
+    // A block timed after the clock, which has since stepped back, doesn't light it.
+    app.overview.as_mut().unwrap().new_block_at = Some(app.now + 60);
+    assert_eq!(lit_cells(&app), unlit);
+    assert!(!app.ticking.get());
 }
 
 /// The help, at a common size and at the smallest dashboard.
