@@ -299,6 +299,13 @@ fn dashboard(options: &Options, node: node::settings::Settings, setup: &ui::Setu
     let route = Route::from_options(&price);
     bitcoindtop::info!("{route}; currency {}", price.currency);
     notes.push(route.to_string());
+    // Printed when the dashboard closes, or at once without one: under --hide-addresses, with the
+    // proxy's, the price source's and the node's addresses masked as in the log.
+    if options.hide_addresses {
+        for note in &mut notes {
+            *note = bitcoindtop::nodelog::mask(note);
+        }
+    }
     if interactive() {
         // Until the in-app log arrives, the footer counts the warnings and errors above.
         ui_status.alerts =

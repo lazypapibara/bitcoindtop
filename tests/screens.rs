@@ -197,11 +197,19 @@ fn peers_detail_sort_and_hidden() {
     let mut texts = vec![render(&app, 80, 24), render(&app, 160, 48)];
     press(&mut app, KeyCode::Enter);
     texts.push(render(&app, 80, 24));
+    // The extended view's columns too, scrolled through: the session id and the ASN go as well.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('x'));
+    for _ in 0..40 {
+        texts.push(render(&app, 240, 67));
+        press(&mut app, KeyCode::Right);
+    }
     for text in &texts {
-        for address in ["198.51.100.", "203.0.113.", "2001:db8", ".onion", "127.0.0.1"] {
+        for address in ["198.51.100.", "203.0.113.", "2001:db8", ".onion", "127.0.0.1", "6449", "ASN 6", "0a0a0a0a"] {
             assert!(!text.contains(address), "{address} shown:\n{text}");
         }
     }
+    assert!(texts.iter().any(|text| text.contains("Session")), "the extended view shows its columns");
     insta::assert_snapshot!("peers_hidden_160x48", texts.get(1).unwrap());
 }
 
