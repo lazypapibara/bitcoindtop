@@ -436,13 +436,14 @@ fn peer(id: u64, now: u64, elapsed: u64, tip: (u64, u64)) -> Value {
         _ => passing_kind(id),
     };
     let inbound = connection_type == "inbound";
-    let port = 50_000 + id;
-    // The last part of an IPv4 address, 1 to 254, the peer's id while it fits.
+    // A port of 50000 to 59999, the peer's id while it fits.
+    let port = 50_000 + id % 10_000;
+    // The last part of an address, 1 to 254, the peer's id while it fits.
     let host = (id + 253) % 254 + 1;
     let (network, addr) = match (inbound, id % 4) {
         // Inbound onion peers arrive through the local Tor proxy.
         (true, 0 | 1) => ("onion", format!("127.0.0.1:{port}")),
-        (true, 2) => ("ipv6", format!("[2001:db8::{id}]:{port}")),
+        (true, 2) => ("ipv6", format!("[2001:db8::{host}]:{port}")),
         (true, _) => ("ipv4", format!("203.0.113.{host}:{port}")),
         (false, 0) => {
             ("onion", format!("{}.onion:8333", format!("peer{id:02}").repeat(10).get(..56).unwrap_or_default()))
@@ -582,10 +583,13 @@ mod tests {
                 assert!(b.bytesrecv >= a.bytesrecv && b.bytessent >= a.bytessent, "peer {} at {s}", a.id);
             }
         }
-        // Addresses stay valid as ids grow past what an IPv4 address part holds.
-        for peer in at(30_070).request(&GetPeerInfo).unwrap().0 {
-            if !peer.addr.contains(".onion") {
-                assert!(peer.addr.parse::<std::net::SocketAddr>().is_ok(), "{}", peer.addr);
+        // Addresses stay valid as ids grow past what an address part or a port holds: after five
+        // weeks, with inbound and outbound peers passing.
+        for peer in at(3_000_070).request(&GetPeerInfo).unwrap().0 {
+            for address in [Some(peer.addr.as_str()), peer.addrbind.as_deref()].into_iter().flatten() {
+                if !address.contains(".onion") {
+                    assert!(address.parse::<std::net::SocketAddr>().is_ok(), "{address}");
+                }
             }
         }
         assert_eq!(at(0).request(&ListBanned).unwrap().0.len(), 1);
