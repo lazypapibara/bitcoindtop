@@ -214,6 +214,33 @@ mod tests {
         assert!(histories.mempool_txs.is_empty() && histories.peers.is_empty());
     }
 
+    /// The mempool and the connections add a point for a newer reading only, whatever else the
+    /// update carries.
+    #[test]
+    fn mempool_and_connections() {
+        let fixture = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap()["result"].clone();
+        let mempool = serde_json::from_value(fixture(include_str!("../../tests/fixtures/core/getmempoolinfo.json")));
+        let network = serde_json::from_value(fixture(include_str!("../../tests/fixtures/core/getnetworkinfo.json")));
+        let (mempool, network) = (mempool.unwrap(), network.unwrap());
+        let reading = |mempool_at: f64, network_at: f64| Overview {
+            mempool: Some(Clone::clone(&mempool)),
+            network: Some(Clone::clone(&network)),
+            read_at: ReadAt { mempool: Some(mempool_at), network: Some(network_at), ..ReadAt::default() },
+            ..Overview::default()
+        };
+        let mut histories = Histories::default();
+        let lengths = |h: &Histories| [h.mempool_txs.len(), h.mempool_vbytes.len(), h.min_fee.len(), h.peers.len()];
+        histories.take(&reading(0.0, 0.0));
+        histories.take(&reading(0.0, 0.0));
+        assert_eq!(lengths(&histories), [1, 1, 1, 1]);
+        histories.take(&reading(2.0, 0.0));
+        assert_eq!(lengths(&histories), [2, 2, 2, 1]);
+        histories.take(&reading(2.0, 4.0));
+        histories.take(&reading(2.0, 4.0));
+        assert_eq!(lengths(&histories), [2, 2, 2, 2]);
+        assert!(histories.download.is_empty());
+    }
+
     /// Fed by the collector on the Peers screen, as the app is: every history grows with its
     /// reads, and each peer's traffic with the peer list.
     #[test]

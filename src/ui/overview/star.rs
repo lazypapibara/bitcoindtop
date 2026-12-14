@@ -990,4 +990,49 @@ mod tests {
             assert_eq!(shade(&later, dot), (strongest.fg, strongest.add_modifier));
         }
     }
+
+    /// Labels are painted in their colours for the draw: a connected peer's id bold in its dot's
+    /// shade, a gone peer's id in its dot's shade and not bold, the ping faint, and the blocks a
+    /// peer is behind the tip as a warning.
+    #[test]
+    fn label_colours() {
+        let mut app = app();
+        // Five blocks the peers haven't caught up with.
+        app.overview.as_mut().unwrap().chain.as_mut().unwrap().blocks += 5;
+        let theme = Theme::new(&Source::Terminal, Depth::C256, &Default::default());
+        let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now: app.now };
+        let buffer = star(&app, 240, 67, Symbols::Braille);
+        let layout = app.view.star.borrow();
+        let layout = layout.as_ref().unwrap();
+        let look = |cell: &ratatui::buffer::Cell| (Some(cell.fg), cell.modifier);
+        let mut seen = [0; 4];
+        for (id, placed) in &layout.labels {
+            let dot = layout.dots.iter().find(|dot| dot.id == *id).unwrap();
+            let (_, shade) = dot_look(&ctx, dot, layout.block_peer);
+            for row in &placed.rows {
+                let mut x = row.x;
+                for (text, ink) in &row.segments {
+                    let cell = &buffer[(u16::try_from(x).unwrap(), u16::try_from(row.y).unwrap())];
+                    let expected = match ink {
+                        Ink::Dot if dot.connected() => shade.add_modifier(Modifier::BOLD),
+                        Ink::Dot => shade,
+                        Ink::Faint => ctx.styles.faint,
+                        Ink::Warning => ctx.styles.warning,
+                    };
+                    assert_eq!(look(cell), (expected.fg, expected.add_modifier), "#{id} {text:?}");
+                    let kind = match ink {
+                        Ink::Dot if dot.connected() => 0,
+                        Ink::Dot => 1,
+                        Ink::Faint => 2,
+                        Ink::Warning => 3,
+                    };
+                    if let Some(count) = seen.get_mut(kind) {
+                        *count += 1;
+                    }
+                    x += Row { x: 0, y: 0, segments: vec![(text.clone(), *ink)] }.len();
+                }
+            }
+        }
+        assert!(seen.iter().all(|&count| count > 0), "{seen:?}");
+    }
 }
