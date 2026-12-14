@@ -1486,6 +1486,26 @@ mod tests {
         assert_eq!(collector.last[2], heavy, "the diagram isn't read on the Peers screen");
     }
 
+    /// A template dropped off its screen is read at once on returning, even within the period of
+    /// the read before: a new block on the overview drops it at once.
+    #[test]
+    fn dropped_template_read_on_return() {
+        let (mut collector, clock, calls) = collector();
+        let count = |name: &str| calls.lock().unwrap().get(name).copied().unwrap_or(0);
+        collector.show(Screen::Mempool, Duration::ZERO);
+        run(&mut collector, &clock, 0, 3);
+        collector.show(Screen::Overview, Duration::from_secs(3));
+        // As a new block makes it due: the template group runs on the overview and drops it.
+        collector.due[3] = Duration::from_secs(4);
+        run(&mut collector, &clock, 3, 2);
+        assert!(collector.overview().template.is_none());
+        assert_eq!(count("getblocktemplate"), 1);
+        collector.show(Screen::Mempool, Duration::from_secs(5));
+        collector.step(Duration::from_secs(5), clock.load(Ordering::SeqCst));
+        assert_eq!(count("getblocktemplate"), 2);
+        assert!(collector.overview().template.is_some());
+    }
+
     /// Back on the Mempool screen within the template's period, the template read before is kept,
     /// and read again when that read is a period old; after a new block it is read at once, on the
     /// Mempool screen or on returning to it.
