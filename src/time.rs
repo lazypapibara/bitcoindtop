@@ -8,8 +8,9 @@ pub const SECONDS_PER_DAY: u64 = 86_400;
 /// Counts in 400-year eras of 146,097 days, with years starting on 1 March so the leap day falls
 /// at the end; see <https://howardhinnant.github.io/date_algorithms.html#civil_from_days>.
 pub fn civil_from_days(days: u64) -> (u64, u64, u64) {
-    // Shift the epoch from 1970-01-01 to 0000-03-01.
-    let z = days + 719_468;
+    // Shift the epoch from 1970-01-01 to 0000-03-01; saturating, so no input can overflow: the
+    // arithmetic below stays far inside a u64 for any `z`.
+    let z = days.saturating_add(719_468);
     let era = z / 146_097;
     let day_of_era = z % 146_097;
     let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
@@ -113,6 +114,15 @@ mod tests {
     }
 
     use super::*;
+
+    /// Any day count gives a date, the largest too, without overflowing.
+    #[test]
+    fn civil_from_any_days() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(20_000), (2024, 10, 4));
+        let (year, month, day) = civil_from_days(u64::MAX);
+        assert!(year > 1970 && (1..=12).contains(&month) && (1..=31).contains(&day));
+    }
 
     /// The time of day.
     #[test]
