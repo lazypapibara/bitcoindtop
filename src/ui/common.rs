@@ -519,7 +519,7 @@ mod tests {
             builds.set(builds.get() + 1);
             vec![Line::raw(fit(text.get(), width))]
         };
-        const PANEL: WidthKey = WidthKey { screen: "test", panel: 0, full: true };
+        const PANEL: WidthKey = WidthKey { screen: super::super::app::Screen::Mempool, panel: 0, full: true };
         // Searched for: 14 columns of text and 4 of frame.
         assert_eq!(steady_natural(&ctx, PANEL, 4, 100, build), 18);
         assert!(builds.get() > 2);

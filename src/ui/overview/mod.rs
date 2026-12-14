@@ -26,7 +26,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::app::{App, WidthKey};
+use super::app::{App, Screen, WidthKey};
 use super::common::{
     Builds, Ctx, FRAME, NODE_TRAFFIC, dot, estimate_lines, fee_legend, fg, gib, kv, l, network_color, network_name,
     none, points, put, ranged, rows, share, si, steady_natural, stretch, v, whole,
@@ -353,7 +353,7 @@ fn draw_panel(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, panel: Panel, sy
             let inner = block.inner(area);
             let (width, rows) = (usize::from(inner.width), usize::from(inner.height));
             // Measured up to well past the panel's width, so a full form wider than it shows as such.
-            let key = WidthKey { screen: "overview", panel: panel as u8, full: true };
+            let key = WidthKey { screen: Screen::Overview, panel: panel as u8, full: true };
             let builds = Builds::new(|inner| lines(ctx, panel, inner, true, rows, syncing));
             let natural = steady_natural(ctx, key, FRAME, MEASURE_UP_TO, |inner| builds.at(inner));
             // The full form where it fits across and down, the one measured if it was built at

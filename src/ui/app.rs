@@ -178,8 +178,8 @@ pub struct EventsView {
 /// What a kept width belongs to: a screen, one of its panels, and the panel's form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WidthKey {
-    /// The screen, by name.
-    pub screen: &'static str,
+    /// The screen.
+    pub screen: Screen,
     /// The panel, by its place among the screen's panels.
     pub panel: u8,
     /// Whether the panel is in its full or wide form.

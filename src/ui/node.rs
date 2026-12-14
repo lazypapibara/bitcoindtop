@@ -21,7 +21,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::app::{App, WidthKey};
+use super::app::{App, Screen, WidthKey};
 use super::common::{self, Ctx, DISK, FRAME, dot, fg, kv, l, network_name, points, put, share, v};
 use super::layout::{self, Need};
 use super::term::color::TermColor;
@@ -212,7 +212,7 @@ fn full(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, built: &Built) -> bool
 /// content, and at least [`LEAST`] or those; the panels whose lines would be clipped go first, and
 /// those with meters or graphs take what is left.
 fn need(ctx: &Ctx<'_>, built: &Built, part: Part, most: u16, wide: bool) -> Need {
-    let key = WidthKey { screen: "node", panel: part as u8, full: wide };
+    let key = WidthKey { screen: Screen::Node, panel: part as u8, full: wide };
     let full = if part == Part::Processes {
         // Every column and room for a program's name, whatever the processes listed: the list
         // changes at every reading, and its first has no CPU shares yet.

@@ -27,7 +27,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::app::{App, WidthKey};
+use super::app::{App, Screen, WidthKey};
 use super::common::{
     Ctx, FRAME, PEER_TRAFFIC, dot, fg, fit, kv, l, network_color, network_name, none, points, put, rows, steady, v,
     whole,
@@ -41,7 +41,7 @@ use crate::rpc::types::PeerInfo;
 use crate::{format, sanitize};
 
 /// Where the widest address the table has needed is kept, so its column doesn't jump about.
-const ADDRESS_WIDTH: WidthKey = WidthKey { screen: "peers", panel: 0, full: false };
+const ADDRESS_WIDTH: WidthKey = WidthKey { screen: Screen::Peers, panel: 0, full: false };
 /// The fewest rows the table gets: a heading and two peers, in their panel.
 const TABLE: u16 = 5;
 /// The width of the detail beside the table in the wide layout, with room to spare.
