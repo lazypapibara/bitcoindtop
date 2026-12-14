@@ -82,6 +82,31 @@ fn blocks_of(segments: impl Iterator<Item = (f64, u64)>, count: usize) -> Vec<Pr
     pieces.iter().map(|p| summarise(p)).collect()
 }
 
+/// The first `count` full blocks of `segments`, and the block the mempool ends in if that comes
+/// first; nothing past them is read.
+fn full_blocks(segments: &[(f64, u64)], count: usize) -> Vec<Projected> {
+    let mut pieces: Vec<Vec<(f64, u64)>> = Vec::new();
+    let mut room = 0_u64;
+    'segments: for &(rate, mut weight) in segments {
+        while weight > 0 {
+            if room == 0 {
+                if pieces.len() == count {
+                    break 'segments;
+                }
+                pieces.push(Vec::new());
+                room = BLOCK_WEIGHT;
+            }
+            let take = weight.min(room);
+            if let Some(block) = pieces.last_mut() {
+                block.push((rate, take));
+            }
+            weight = weight.saturating_sub(take);
+            room = room.saturating_sub(take);
+        }
+    }
+    pieces.iter().map(|p| summarise(p)).collect()
+}
+
 /// Where each of the first `count` blocks starts in `segments`: the segment's index and the weight
 /// of it already in the blocks before. Fewer when the mempool doesn't fill them.
 fn block_starts(segments: &[(f64, u64)], count: usize) -> Vec<(usize, u64)> {
@@ -105,31 +130,65 @@ fn block_starts(segments: &[(f64, u64)], count: usize) -> Vec<(usize, u64)> {
     starts
 }
 
-/// The block that holds everything from `start` on, as [`summarise`] makes it, without gathering
-/// its pieces.
-fn rest(segments: &[(f64, u64)], start: (usize, u64)) -> Projected {
-    let (first, taken) = start;
-    let tail = segments.get(first..).unwrap_or_default();
-    let piece =
-        |i: usize, &(rate, weight): &(f64, u64)| (rate, if i == 0 { weight.saturating_sub(taken) } else { weight });
-    let pieces = || tail.iter().enumerate().map(|(i, segment)| piece(i, segment)).filter(|&(_, w)| w > 0);
-    let weight = pieces().fold(0_u64, |sum, (_, w)| sum.saturating_add(w));
-    let fees = pieces().map(|(rate, w)| rate * w as f64 / 4e8).sum();
-    let half = u128::from(weight).div_ceil(2);
-    let mut seen = 0_u128;
-    let median_rate = pieces()
-        .find(|&(_, w)| {
-            seen = seen.saturating_add(u128::from(w));
-            seen >= half
-        })
-        .map_or(0.0, |(rate, _)| rate);
-    Projected {
-        max_rate: pieces().next().map_or(0.0, |(rate, _)| rate),
-        min_rate: pieces().next_back().map_or(0.0, |(rate, _)| rate),
-        median_rate,
-        weight,
-        fees,
-        blocks: weight.div_ceil(BLOCK_WEIGHT).max(1),
+/// Sums over the segments that make any block holding "everything from here on" one lookup: the
+/// weight before each segment, and the fees from each segment to the end.
+struct Sums {
+    /// `before[i]`: the weight of the segments before `i`, exact in `u128`; one more entry than
+    /// there are segments, the last the whole weight.
+    before: Vec<u128>,
+    /// `after[i]`: the fees of segment `i` and every one after it, BTC; one more entry, the last
+    /// zero. Added from the end, so a tail's fees are never found by subtracting, which could
+    /// cancel to a tiny negative amount when the tail is small next to what comes before it.
+    after: Vec<f64>,
+}
+
+impl Sums {
+    /// The sums of `segments`, one pass each way.
+    fn of(segments: &[(f64, u64)]) -> Self {
+        let mut before = Vec::with_capacity(segments.len().saturating_add(1));
+        let mut weight = 0_u128;
+        before.push(weight);
+        for &(_, w) in segments {
+            weight = weight.saturating_add(u128::from(w));
+            before.push(weight);
+        }
+        let mut after = vec![0.0; segments.len().saturating_add(1)];
+        let mut fees = 0.0;
+        for (i, &(rate, w)) in segments.iter().enumerate().rev() {
+            fees += rate * w as f64 / 4e8;
+            if let Some(slot) = after.get_mut(i) {
+                *slot = fees;
+            }
+        }
+        Self { before, after }
+    }
+
+    /// The block that holds everything from `start` on, as [`summarise`] makes it, from the sums:
+    /// no pass over the segments.
+    fn rest(&self, segments: &[(f64, u64)], start: (usize, u64)) -> Projected {
+        let (first, taken) = start;
+        let Some(&(first_rate, first_weight)) = segments.get(first) else { return Projected::default() };
+        let base = self.before.get(first).copied().unwrap_or(0).saturating_add(u128::from(taken));
+        let total = self.before.last().copied().unwrap_or(0);
+        let exact = total.saturating_sub(base);
+        let weight = u64::try_from(exact).unwrap_or(u64::MAX);
+        let first_part = first_weight.saturating_sub(taken);
+        let fees =
+            first_rate * first_part as f64 / 4e8 + self.after.get(first.saturating_add(1)).copied().unwrap_or(0.0);
+        // The median: the first segment at which the weight from `start` reaches half the block's.
+        let half = u128::from(weight).div_ceil(2);
+        let reached = |end: &u128| end.saturating_sub(base) >= half;
+        let ends = self.before.get(first.saturating_add(1)..).unwrap_or_default();
+        let at = ends.partition_point(|end| !reached(end));
+        let median_rate = segments.get(first.saturating_add(at)).map_or(0.0, |&(rate, _)| rate);
+        Projected {
+            max_rate: first_rate,
+            min_rate: segments.last().map_or(0.0, |&(rate, _)| rate),
+            median_rate,
+            weight,
+            fees,
+            blocks: weight.div_ceil(BLOCK_WEIGHT).max(1),
+        }
     }
 }
 
@@ -184,15 +243,16 @@ impl Projection {
         // The segments once, each series and band from them.
         let segments: Vec<(f64, u64)> = segments(diagram).collect();
         let each = || segments.iter().copied();
-        // The longest series once; each shorter one is its first blocks and a last one holding
-        // the rest, summed from where that block starts.
-        let longest = blocks_of(each(), SERIES);
+        // Each series is the first full blocks and a last one holding the rest: the full blocks
+        // once, as many as the longest series has, and each rest from the sums, where it starts.
+        let full = full_blocks(&segments, SERIES.saturating_sub(1));
         let starts = block_starts(&segments, SERIES);
+        let sums = Sums::of(&segments);
         let series = (1..=SERIES)
             .map(|count| {
-                let mut blocks: Vec<Projected> = longest.iter().take(count.saturating_sub(1)).copied().collect();
+                let mut blocks: Vec<Projected> = full.iter().take(count.saturating_sub(1)).copied().collect();
                 if let Some(&start) = starts.get(count.saturating_sub(1)) {
-                    blocks.push(rest(&segments, start));
+                    blocks.push(sums.rest(&segments, start));
                 }
                 blocks
             })
@@ -266,6 +326,82 @@ fn bands_of(segments: impl Iterator<Item = (f64, u64)>) -> [u64; FEE_BANDS.len()
 mod tests {
     use super::*;
 
+    /// Whether two lists of blocks are the same, the fees within a relative 1e-9: they are added up
+    /// in another order.
+    fn same(a: &[Projected], b: &[Projected]) -> bool {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(x, y)| {
+                (x.max_rate, x.min_rate, x.median_rate, x.weight, x.blocks)
+                    == (y.max_rate, y.min_rate, y.median_rate, y.weight, y.blocks)
+                    && (x.fees - y.fees).abs() <= 1e-9 * x.fees.abs().max(y.fees.abs()).max(1e-12)
+            })
+    }
+
+    /// Every series as the projection made it before the sums: the block holding the rest summed
+    /// piece by piece, from the longest series' blocks.
+    fn reference_series(diagram: &[FeeRatePoint]) -> Vec<Vec<Projected>> {
+        let segments: Vec<(f64, u64)> = segments(diagram).collect();
+        let rest = |(first, taken): (usize, u64)| {
+            let tail = segments.get(first..).unwrap_or_default();
+            let pieces: Vec<(f64, u64)> = tail
+                .iter()
+                .enumerate()
+                .map(|(i, &(rate, weight))| (rate, if i == 0 { weight.saturating_sub(taken) } else { weight }))
+                .filter(|&(_, w)| w > 0)
+                .collect();
+            summarise(&pieces)
+        };
+        let longest = blocks_of(segments.iter().copied(), SERIES);
+        let starts = block_starts(&segments, SERIES);
+        (1..=SERIES)
+            .map(|count| {
+                let mut blocks: Vec<Projected> = longest.iter().take(count - 1).copied().collect();
+                if let Some(&start) = starts.get(count - 1) {
+                    blocks.push(rest(start));
+                }
+                blocks
+            })
+            .collect()
+    }
+
+    /// Every series of the projection matches the one made piece by piece: for an empty mempool,
+    /// one chunk, exactly one block, a few blocks, more than the longest series, a full mempool's
+    /// 200,000 chunks, and weights near the limit of a `u64`.
+    #[test]
+    fn sums_match_pieces() {
+        let point = |weight, fee| FeeRatePoint { weight, fee };
+        let wide: Vec<(f64, u64)> =
+            (0..200_000_u64).map(|i| (500.0 / (1.0 + i as f64 / 300.0) + 0.1, 61 + (i * 7919) % 2_000)).collect();
+        let diagrams = [
+            vec![],
+            diagram(&[(5.0, 300)]),
+            diagram(&[(5.0, BLOCK_WEIGHT / 4)]),
+            diagram(&[(10.0, 499_500), (8.0, 499_500), (5.0, 999_000), (2.0, 999_000), (1.0, 1000)]),
+            diagram(&(0..60_u64).map(|i| (100.0 - i as f64, 400_000)).collect::<Vec<_>>()),
+            diagram(&wide),
+            vec![point(0, 0.0), point(u64::MAX / 3, 1.0), point(2 * (u64::MAX / 3), 2.0), point(u64::MAX, 3.0)],
+        ];
+        for d in &diagrams {
+            let projection = Projection::of(d);
+            for (count, expected) in (1..=SERIES).zip(reference_series(d)) {
+                assert!(same(projection.first(count), &expected), "{} points, {count}", d.len());
+            }
+        }
+    }
+
+    /// A tail far smaller than the blocks before it still has its own fees, never a negative or
+    /// zero amount from subtracting.
+    #[test]
+    fn small_tail_fees() {
+        let mut chunks: Vec<(f64, u64)> = (0..15).map(|_| (5_000.0, BLOCK_WEIGHT / 4)).collect();
+        chunks.push((1.0, 1));
+        let projection = Projection::of(&diagram(&chunks));
+        let last = projection.first(SERIES).last().copied().unwrap();
+        assert_eq!(last.weight, 4);
+        // Within what the diagram's cumulative fees, near 750 BTC, can say about 1e-8 BTC.
+        assert!(last.fees > 0.0 && (last.fees - 1e-8).abs() < 1e-13, "{}", last.fees);
+    }
+
     /// A diagram from (sat/vB, vbytes) chunks.
     fn diagram(chunks: &[(f64, u64)]) -> Vec<FeeRatePoint> {
         let mut points = vec![FeeRatePoint { weight: 0, fee: 0.0 }];
@@ -338,10 +474,10 @@ mod tests {
         let projection = Projection::of(&d);
         assert!(projection.read && !projection.is_empty());
         for count in 1..=SERIES {
-            assert_eq!(projection.first(count), blocks(&d, count).as_slice(), "{count}");
+            assert!(same(projection.first(count), &blocks(&d, count)), "{count}");
         }
-        assert_eq!(projection.first(0), blocks(&d, 1).as_slice());
-        assert_eq!(projection.first(100), blocks(&d, SERIES).as_slice());
+        assert!(same(projection.first(0), &blocks(&d, 1)));
+        assert!(same(projection.first(100), &blocks(&d, SERIES)));
         assert_eq!(projection.bands, bands(&d));
         assert_eq!(projection.fine, bands_in(&d, &FINE_BANDS));
         let empty = Projection::of(&[]);
@@ -350,7 +486,7 @@ mod tests {
     }
 
     /// A diagram the size of a full mempool's, 16,000 chunks and about 37 blocks of weight: the
-    /// projection is still exactly what `blocks` and the bands give.
+    /// projection is still what `blocks` and the bands give.
     #[test]
     fn full_mempool() {
         let chunks: Vec<(f64, u64)> =
@@ -360,7 +496,7 @@ mod tests {
         let weight: u64 = projection.first(SERIES).iter().map(|b| b.weight).sum();
         assert_eq!(weight, chunks.iter().map(|&(_, vb)| vb * 4).sum::<u64>());
         for count in [1, 2, 7, SERIES] {
-            assert_eq!(projection.first(count), blocks(&d, count).as_slice(), "{count}");
+            assert!(same(projection.first(count), &blocks(&d, count)), "{count}");
         }
         assert_eq!(projection.narrow, bands_in(&d, &NARROW_BANDS));
     }
