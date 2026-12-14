@@ -141,7 +141,7 @@ palette_query = false   # the same as --no-palette-query
 | `currency` | `"USD"`, `"EUR"`, `"GBP"`, `"CAD"`, `"CHF"`, `"AUD"` or `"JPY"` | `"USD"` |
 | `no_price` | `true` or `false` | `false` |
 
-Values are strings in quotes, whole numbers, or `true` and `false`; `#` starts a comment. Anything else, a key bitcoindtop doesn't know or a value an option wouldn't take is an error that names its line. Options on the command line, then environment variables such as `BITCOIN_RPC_USER`, take precedence over the file; `--no-config` skips it. The RPC password has no key: it comes from `BITCOIN_RPC_PASSWORD` or `bitcoin.conf`, and neither `--allow-remote-rpc` nor `--demo` can be set in the file. `--list-themes`, `--credits`, `--help`, `--version` and `--no-config` are actions, not settings, so they have no key either.
+Values are strings in quotes, whole numbers, or `true` and `false`; `#` starts a comment. Anything else, a key bitcoindtop doesn't know or a value an option wouldn't take is an error that names its line. Options on the command line, then environment variables such as `BITCOIN_RPC_USER`, take precedence over the file; `--no-config` skips it. The RPC password has no key: it comes from `bitcoin.conf`, with its `rpcuser`, or from `BITCOIN_RPC_PASSWORD`, which `rpc_user` needs; and neither `--allow-remote-rpc` nor `--demo` can be set in the file. `--list-themes`, `--credits`, `--help`, `--version` and `--no-config` are actions, not settings, so they have no key either.
 
 ## Colours over SSH and in tmux
 
