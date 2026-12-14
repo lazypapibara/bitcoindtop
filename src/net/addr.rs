@@ -1,12 +1,12 @@
 //! Hosts, ports and which addresses count as local.
 //!
 //! An address is *local* when traffic to it stays on this machine or the local network: loopback,
-//! the private IPv4 ranges, IPv6 link-local and unique local addresses. Three ranges are left out
+//! the private IPv4 ranges, IPv6 link-local and unique local addresses. Some ranges are left out
 //! though they look local: the shared range of carrier-grade NAT, 100.64.0.0/10, which an internet
 //! provider shares among its customers and overlay networks such as Tailscale reuse; link-local
-//! 169.254.0.0/16, where cloud hosts answer with their metadata services; and fd00:ec2::/32, where
-//! AWS answers with its own over IPv6. A price source
-//! must be local or an onion service; an RPC host that isn't local needs `--allow-remote-rpc`, since
+//! 169.254.0.0/16, where cloud hosts answer with their metadata services; and fd00:ec2::/32 and
+//! fd20:ce::/32, where AWS and Google Cloud answer with theirs over IPv6. A price source must be
+//! local or an onion service; an RPC host that isn't local needs `--allow-remote-rpc`, since
 //! its credentials would cross other networks unencrypted.
 //!
 //! A host name's final dot, as in `localhost.`, is dropped when it is read, so a name has one form
@@ -130,6 +130,10 @@ pub fn is_onion(name: &str) -> bool {
     label.len() == 56 && label.bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
 }
 
+/// The first two groups of the unique local /32 prefixes where cloud hosts answer with their own
+/// services, the metadata among them: AWS's fd00:ec2::/32 and Google Cloud's fd20:ce::/32.
+const CLOUD_ULA: [(u16, u16); 2] = [(0xfd00, 0x0ec2), (0xfd20, 0x00ce)];
+
 /// Whether traffic to `ip` stays on this machine or the local network (see the module comment).
 pub fn is_local(ip: IpAddr) -> bool {
     match ip {
@@ -139,10 +143,10 @@ pub fn is_local(ip: IpAddr) -> bool {
             None => {
                 let [first, second, ..] = ip.segments();
                 ip.is_loopback()
-                    // Unique local, fc00::/7, but for fd00:ec2::/32, where AWS answers with its
-                    // metadata service, DNS and clock: no local network's prefix, chosen at
-                    // random, is that one.
-                    || (first & 0xfe00 == 0xfc00 && (first, second) != (0xfd00, 0x0ec2))
+                    // Unique local, fc00::/7, but for the cloud services' fd00:ec2::/32 (AWS's
+                    // metadata, DNS and clock) and fd20:ce::/32 (Google Cloud's metadata): a local
+                    // network's prefix, chosen at random, is almost never one of them.
+                    || (first & 0xfe00 == 0xfc00 && !CLOUD_ULA.contains(&(first, second)))
                     // Link-local, fe80::/10, kept though IPv4's 169.254.0.0/16 isn't: the cloud
                     // metadata services that answer there have no address in it, and a host on
                     // the local network may have no other.
@@ -230,13 +234,15 @@ mod tests {
             "fd12:3456::1",
             "fd00:ec3::1",
             "fd01:ec2::1",
+            "fd20:cf::1",
+            "fd21:ce::1",
             "fe80::1",
             "::ffff:10.0.0.1",
         ] {
             assert!(is_local(local.parse().unwrap()), "{local}");
         }
-        // Carrier-grade NAT, IPv4 link-local and AWS's IPv6 services, where cloud metadata services
-        // answer, are not.
+        // Carrier-grade NAT, IPv4 link-local and the IPv6 prefixes of AWS's and Google Cloud's
+        // services, where cloud metadata services answer, are not.
         for public in [
             "203.0.113.5",
             "198.51.100.1",
@@ -251,6 +257,8 @@ mod tests {
             "fd00:ec2::254",
             "fd00:ec2::123",
             "fd00:ec2:ffff::1",
+            "fd20:ce::254",
+            "fd20:ce:1::1",
             "::ffff:100.64.0.1",
         ] {
             assert!(!is_local(public.parse().unwrap()), "{public}");
