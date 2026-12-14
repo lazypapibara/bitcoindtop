@@ -12,6 +12,10 @@
 //! and the host goes through the sanitiser; local addresses and proxies are hidden under
 //! `--hide-addresses`.
 
+use std::borrow::Borrow;
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -76,6 +80,7 @@ enum Part {
 }
 
 /// What one panel shows.
+#[derive(Clone)]
 struct Panel {
     /// Its title.
     title: &'static str,
@@ -85,24 +90,66 @@ struct Panel {
     lines: Vec<Line<'static>>,
 }
 
+/// The panels built for one frame, by part, width inside the border and form: measuring a panel's
+/// width, then its height, then drawing it want the same panels, so each is built once.
+#[derive(Default)]
+struct Built(RefCell<Vec<(BuiltKey, Rc<Panel>)>>);
+
+/// What a built panel is for: its part, its width inside the border, and whether in its wide form.
+type BuiltKey = (Part, usize, bool);
+
+/// A built panel's lines, as the width measure takes them.
+struct Lines(Rc<Panel>);
+
+impl Borrow<Vec<Line<'static>>> for Lines {
+    /// The lines.
+    fn borrow(&self) -> &Vec<Line<'static>> {
+        &self.0.lines
+    }
+}
+
+impl Built {
+    /// The panel `part` for `width` columns inside its border, built the first time.
+    fn panel(&self, ctx: &Ctx<'_>, part: Part, width: usize, wide: bool) -> Rc<Panel> {
+        let key = (part, width, wide);
+        if let Some((_, panel)) = self.0.borrow().iter().find(|(made, _)| *made == key) {
+            return Rc::clone(panel);
+        }
+        let panel = Rc::new(build(ctx, part, width, wide));
+        self.0.borrow_mut().push((key, Rc::clone(&panel)));
+        panel
+    }
+
+    /// [`Built::panel`] to draw, taken out: no copy when it was built before.
+    fn take(&self, ctx: &Ctx<'_>, part: Part, width: usize, wide: bool) -> Panel {
+        let key = (part, width, wide);
+        let mut made = self.0.borrow_mut();
+        match made.iter().position(|(k, _)| *k == key) {
+            Some(at) => Rc::unwrap_or_clone(made.swap_remove(at).1),
+            None => build(ctx, part, width, wide),
+        }
+    }
+}
+
 /// Draws the Node screen into `area`.
 pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols: Symbols, now: u64) {
     let ctx = Ctx { app, theme, styles: theme.styles(), symbols, now };
-    if area.width >= ALL_WIDTH && full(frame, area, &ctx) {
+    let built = Built::default();
+    if area.width >= ALL_WIDTH && full(frame, area, &ctx, &built) {
         app.node_all.set(true);
         return;
     }
     let rows: Vec<(u8, Row)> = rows_for(area.width)
         .into_iter()
-        .map(|(priority, parts)| (priority, measure(&ctx, parts, area.width)))
+        .map(|(priority, parts)| (priority, measure(&ctx, &built, parts, area.width)))
         .collect();
     let (shown, hidden) = choose(area, &rows);
     app.node_all.set(hidden.is_empty());
     if app.node_more && !hidden.is_empty() {
-        place(frame, area, &ctx, &hidden, &[("Esc", "back")]);
+        place(frame, area, &ctx, &built, &hidden, &[("Esc", "back")]);
     } else {
         let hints: &[(&str, &str)] = if hidden.is_empty() { &[] } else { &[("Enter", "more")] };
-        place(frame, area, &ctx, &shown, hints);
+        place(frame, area, &ctx, &built, &shown, hints);
     }
 }
 
@@ -110,25 +157,27 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols
 /// tips; the memory, disks, local addresses and address manager; then the host above private
 /// broadcast, beside the processes. Each row's columns and each row's height follow what its
 /// panels hold, the last row taking the rows left. Whether it was drawn.
-fn full(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) -> bool {
+fn full(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, built: &Built) -> bool {
     let placed: Vec<(Vec<u16>, u16)> = FULL_ROWS
         .iter()
         .map(|parts| {
-            let widths = widths(ctx, parts, area.width, true);
-            let height = parts.iter().zip(&widths).map(|(&part, &w)| height(ctx, part, w, true)).max().unwrap_or(0);
+            let widths = widths(ctx, built, parts, area.width, true);
+            let height =
+                parts.iter().zip(&widths).map(|(&part, &w)| height(ctx, built, part, w, true)).max().unwrap_or(0);
             (widths, height)
         })
         .collect();
-    let mut host = need(ctx, Part::Host, area.width, true);
-    let broadcast = need(ctx, Part::PrivateBroadcast, area.width, true);
+    let mut host = need(ctx, built, Part::Host, area.width, true);
+    let broadcast = need(ctx, built, Part::PrivateBroadcast, area.width, true);
     host.least = host.least.max(broadcast.least);
     host.full = host.full.max(broadcast.full);
-    let processes = need(ctx, Part::Processes, area.width, true);
+    let processes = need(ctx, built, Part::Processes, area.width, true);
     let bottom_widths = layout::share(area.width, &[host, processes]);
     let (host_width, processes_width) =
         (bottom_widths.first().copied().unwrap_or(0), bottom_widths.get(1).copied().unwrap_or(0));
-    let bottom_full = height(ctx, Part::Host, host_width, true).saturating_add(BROADCAST_ROWS).max(height(
+    let bottom_full = height(ctx, built, Part::Host, host_width, true).saturating_add(BROADCAST_ROWS).max(height(
         ctx,
+        built,
         Part::Processes,
         processes_width,
         true,
@@ -144,7 +193,7 @@ fn full(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) -> bool {
     for ((parts, (widths, _)), &h) in FULL_ROWS.iter().zip(&placed).zip(&heights) {
         let row = Rect { y, height: h, ..area };
         for (rect, &part) in split(row, widths).into_iter().zip(parts) {
-            show(frame, rect, ctx, part, true, &[]);
+            show(frame, rect, ctx, built, part, true, &[]);
         }
         y += h;
     }
@@ -153,23 +202,23 @@ fn full(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) -> bool {
     let (Some(&left), Some(&right)) = (cells.first(), cells.get(1)) else { return true };
     let column = common::rows(left, &[left.height.saturating_sub(BROADCAST_ROWS), BROADCAST_ROWS]);
     for (rect, part) in column.into_iter().zip([Part::Host, Part::PrivateBroadcast]) {
-        show(frame, rect, ctx, part, true, &[]);
+        show(frame, rect, ctx, built, part, true, &[]);
     }
-    show(frame, right, ctx, Part::Processes, true, &[]);
+    show(frame, right, ctx, built, Part::Processes, true, &[]);
     true
 }
 
 /// What `part` needs across in a window `most` columns wide: the columns that show all of its
 /// content, and at least [`LEAST`] or those; the panels whose lines would be clipped go first, and
 /// those with meters or graphs take what is left.
-fn need(ctx: &Ctx<'_>, part: Part, most: u16, wide: bool) -> Need {
+fn need(ctx: &Ctx<'_>, built: &Built, part: Part, most: u16, wide: bool) -> Need {
     let key = WidthKey { screen: "node", panel: part as u8, full: wide };
     let full = if part == Part::Processes {
         // Every column and room for a program's name, whatever the processes listed: the list
         // changes at every reading, and its first has no CPU shares yet.
         common::steady(ctx, key, PROCESSES_FULL.saturating_add(FRAME)).min(most)
     } else {
-        common::steady_natural(ctx, key, FRAME, most, |width| build(ctx, part, width, wide).lines)
+        common::steady_natural(ctx, key, FRAME, most, |width| Lines(built.panel(ctx, part, width, wide)))
     };
     // Panels whose lines are clipped when narrower go before those that shorten what they show.
     let shortens = matches!(part, Part::Networks | Part::Disks | Part::Addresses | Part::Processes);
@@ -179,8 +228,8 @@ fn need(ctx: &Ctx<'_>, part: Part, most: u16, wide: bool) -> Need {
 }
 
 /// The widths of `parts` side by side in `width` columns.
-fn widths(ctx: &Ctx<'_>, parts: &[Part], width: u16, wide: bool) -> Vec<u16> {
-    let needs: Vec<Need> = parts.iter().map(|&part| need(ctx, part, width, wide)).collect();
+fn widths(ctx: &Ctx<'_>, built: &Built, parts: &[Part], width: u16, wide: bool) -> Vec<u16> {
+    let needs: Vec<Need> = parts.iter().map(|&part| need(ctx, built, part, width, wide)).collect();
     layout::share(width, &needs)
 }
 
@@ -240,9 +289,9 @@ struct Row {
 }
 
 /// The row of `parts` in a window `width` columns wide, its columns shared by what each holds.
-fn measure(ctx: &Ctx<'_>, parts: Vec<Part>, width: u16) -> Row {
-    let widths = widths(ctx, &parts, width, false);
-    let height = parts.iter().zip(&widths).map(|(&part, &w)| height(ctx, part, w, false)).max().unwrap_or(0);
+fn measure(ctx: &Ctx<'_>, built: &Built, parts: Vec<Part>, width: u16) -> Row {
+    let widths = widths(ctx, built, &parts, width, false);
+    let height = parts.iter().zip(&widths).map(|(&part, &w)| height(ctx, built, part, w, false)).max().unwrap_or(0);
     Row { parts, widths, height }
 }
 
@@ -270,7 +319,7 @@ fn choose(area: Rect, rows: &[(u8, Row)]) -> (Vec<Row>, Vec<Row>) {
 
 /// Draws `rows` top down, each as tall as it needs; the host's row, or else the first, takes the
 /// rows left, and rows past the bottom are cut. `hints` go on the first panel.
-fn place(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, rows: &[Row], hints: &[(&str, &str)]) {
+fn place(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, built: &Built, rows: &[Row], hints: &[(&str, &str)]) {
     let mut heights: Vec<u16> = rows.iter().map(|row| row.height).collect();
     let spare = area.height.saturating_sub(heights.iter().sum());
     let grows = rows.iter().position(|row| row.parts.contains(&Part::Host)).unwrap_or(0);
@@ -285,22 +334,30 @@ fn place(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, rows: &[Row], hints: 
         }
         let rect = Rect { y, height: h, ..area };
         for (j, (cell, &part)) in split(rect, &row.widths).into_iter().zip(&row.parts).enumerate() {
-            show(frame, cell, ctx, part, false, if i == 0 && j == 0 { hints } else { &[] });
+            show(frame, cell, ctx, built, part, false, if i == 0 && j == 0 { hints } else { &[] });
         }
         y += h;
     }
 }
 
 /// The rows `part` needs in a panel `width` columns wide, borders included.
-fn height(ctx: &Ctx<'_>, part: Part, width: u16, wide: bool) -> u16 {
-    let lines = build(ctx, part, usize::from(width.saturating_sub(FRAME)), wide).lines.len();
+fn height(ctx: &Ctx<'_>, built: &Built, part: Part, width: u16, wide: bool) -> u16 {
+    let lines = built.panel(ctx, part, usize::from(width.saturating_sub(FRAME)), wide).lines.len();
     u16::try_from(lines + 2).unwrap_or(u16::MAX)
 }
 
 /// Draws `part` into `area`, wide or narrow, with `hints` in its border.
-fn show(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, part: Part, wide: bool, hints: &[(&str, &str)]) {
-    let width = usize::from(area.width.saturating_sub(4));
-    let panel = build(ctx, part, width, wide);
+fn show(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &Ctx<'_>,
+    built: &Built,
+    part: Part,
+    wide: bool,
+    hints: &[(&str, &str)],
+) {
+    let width = usize::from(area.width.saturating_sub(FRAME));
+    let panel = built.take(ctx, part, width, wide);
     let block = widgets::panel_with_hints(panel.title, panel.accent, hints, &ctx.styles, ctx.symbols);
     if part == Part::Processes {
         // As many processes as there are rows.
