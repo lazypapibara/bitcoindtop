@@ -286,8 +286,10 @@ pub struct Collector<R> {
     sync: SyncRate,
     /// When each group is due next: fast, peers, heavy, template, blocks, addresses, node, node log.
     due: [Duration; 8],
-    /// When each group last ran, in the same order.
-    ran: [Option<Duration>; 8],
+    /// Each group's last read, in the same order: when, and what it covered, as [`Group::reads`]
+    /// gives it for the screen it was made on. None before the first, and once what it read was
+    /// dropped.
+    last: [Option<(Duration, u8)>; 8],
     /// The screen shown.
     screen: Screen,
     /// The tip whose per-block values have been read.
@@ -326,7 +328,7 @@ impl<R: Rpc> Collector<R> {
             traffic: TrafficRate::default(),
             sync: SyncRate::default(),
             due: [Duration::ZERO; 8],
-            ran: [None; 8],
+            last: [None; 8],
             screen: Screen::default(),
             tip: None,
             tip_block: None,
@@ -400,20 +402,22 @@ impl<R: Rpc> Collector<R> {
         &self.overview
     }
 
-    /// Shows `screen` from `now`. A group that reads something there the screen left didn't is
-    /// read at the next step; one that reads the same, at once only if that is now older than its
-    /// period on the new screen. So moving from screen to screen doesn't read everything each time.
+    /// Shows `screen` from `now`. A group whose last read covered everything the screen needs is
+    /// read again once that read is as old as its period on the new screen, at once if it already
+    /// is; one that never read, dropped what it read, or reads more here, at the next step. So
+    /// moving from screen to screen, or back within a period, doesn't read everything each time.
     pub fn show(&mut self, screen: Screen, now: Duration) {
         if screen == self.screen {
             return;
         }
-        let left = std::mem::replace(&mut self.screen, screen);
+        self.screen = screen;
         for (i, group, every) in self.groups() {
-            let (Some(due), Some(&ran)) = (self.due.get_mut(i), self.ran.get(i)) else { continue };
-            if group.reads(screen) & !group.reads(left) != 0 {
-                *due = now;
-            } else if let Some(ran) = ran {
-                *due = (*due).min(ran.saturating_add(every));
+            let (Some(due), Some(&last)) = (self.due.get_mut(i), self.last.get(i)) else { continue };
+            let wanted = group.reads(screen);
+            match last {
+                Some((at, covered)) if wanted & !covered == 0 => *due = (*due).min(at.saturating_add(every)),
+                _ if wanted != 0 => *due = now,
+                _ => {}
             }
         }
     }
@@ -448,7 +452,7 @@ impl<R: Rpc> Collector<R> {
             if due > now || (group == Group::NodeLog && self.log.is_none()) {
                 continue;
             }
-            read |= match group {
+            let did = match group {
                 Group::Fast => {
                     self.fast(now, unix);
                     true
@@ -464,13 +468,19 @@ impl<R: Rpc> Collector<R> {
                 Group::Node => self.node(),
                 Group::NodeLog => self.node_log(now, unix),
             };
+            read |= did;
+            if let Some(last) = self.last.get_mut(i) {
+                if did {
+                    *last = Some((now, group.reads(self.screen)));
+                } else if group == Group::Template {
+                    // Off its screen the template is dropped, not kept: nothing read is left.
+                    *last = None;
+                }
+            }
             if let Some(slot) = self.due.get_mut(i) {
                 // On the next whole multiple of its period on the session clock: the rhythm doesn't
                 // drift, and groups at the same period read together with the host's reader.
                 *slot = crate::time::next_tick(now, every);
-            }
-            if let Some(ran) = self.ran.get_mut(i) {
-                *ran = Some(now);
             }
         }
         read
@@ -549,9 +559,10 @@ impl<R: Rpc> Collector<R> {
                 self.record(unix, found);
             }
             self.tip = Some(hash);
-            // A new block changes the mempool: read the diagram at once.
-            if let Some(heavy) = self.due.get_mut(2) {
-                *heavy = now;
+            // A new block changes the mempool and the next block: read the diagram and the
+            // template at once; off the Mempool screen that drops the template, now out of date.
+            for group in self.due.get_mut(2..=3).into_iter().flatten() {
+                *group = now;
             }
         } else if self.tip_block.as_deref() != Some(hash.as_str()) && self.tip_reads < TIP_READS {
             // The tip's block couldn't be read when it came: once more.
@@ -1441,14 +1452,87 @@ mod tests {
         collector.show(Screen::Mempool, at);
         collector.step(at, unix);
         assert_eq!((count("getblocktemplate"), count("getmempoolfeeratediagram")), (1, diagram + 1));
-        // Back on the overview: the peer list again, which the Mempool screen didn't read, with the
-        // network info read in the same group.
+        // Straight back to the overview: the peer list read at 8 s is still within its period.
         collector.show(Screen::Overview, at);
         collector.step(at, unix);
-        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network + 1, list + 1));
-        // The chain, read on every screen, kept its rhythm throughout.
-        assert_eq!(count("getblockchaininfo"), chain);
+        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network, list));
+        // On the Mempool screen at 12 s its group reads the network info alone; back on the
+        // overview, the peer list that read left out is read at once.
+        collector.show(Screen::Mempool, at);
+        let later = Duration::from_secs(12);
+        collector.step(later, unix);
+        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network + 1, list));
+        collector.show(Screen::Overview, later);
+        collector.step(later, unix);
+        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network + 2, list + 1));
+        // The chain, read on every screen, kept its rhythm throughout: once more, at 12 s.
+        assert_eq!(count("getblockchaininfo"), chain + 1);
         assert_eq!(count("getblocktemplate"), 1);
+    }
+
+    /// A group only counts as read when it read: one skipped on a screen that doesn't show what it
+    /// reads leaves its last read as it was.
+    #[test]
+    fn skipped_group_keeps_its_last_read() {
+        let (mut collector, clock, _) = collector();
+        run(&mut collector, &clock, 0, 1);
+        let node = collector.last[6];
+        assert_eq!(node, None, "the Node screen's group reads nothing on the overview");
+        let heavy = collector.last[2];
+        assert!(heavy.is_some());
+        collector.show(Screen::Peers, Duration::from_secs(1));
+        run(&mut collector, &clock, 1, 120);
+        assert_eq!(collector.last[6], None);
+        assert_eq!(collector.last[2], heavy, "the diagram isn't read on the Peers screen");
+    }
+
+    /// Back on the Mempool screen within the template's period, the template read before is kept,
+    /// and read again when that read is a period old; after a new block it is read at once, on the
+    /// Mempool screen or on returning to it.
+    #[test]
+    fn template_kept_on_a_quick_return() {
+        let (mut collector, clock, calls) = collector();
+        let count = |name: &str| calls.lock().unwrap().get(name).copied().unwrap_or(0);
+        collector.show(Screen::Mempool, Duration::ZERO);
+        run(&mut collector, &clock, 0, 3);
+        assert_eq!(count("getblocktemplate"), 1);
+        collector.show(Screen::Overview, Duration::from_secs(3));
+        run(&mut collector, &clock, 3, 5);
+        collector.show(Screen::Mempool, Duration::from_secs(8));
+        run(&mut collector, &clock, 8, 7);
+        assert_eq!(count("getblocktemplate"), 1, "the template read at 0 s is kept until 15 s");
+        assert!(collector.overview().template.is_some());
+        run(&mut collector, &clock, 15, 1);
+        assert_eq!(count("getblocktemplate"), 2);
+        // A new block on the Mempool screen: the template at the same step.
+        let height = |c: &Collector<Counting>| c.overview().chain.as_ref().map(|c| c.blocks);
+        let mut s = 16;
+        let mut templates = count("getblocktemplate");
+        loop {
+            let before = height(&collector);
+            run(&mut collector, &clock, s, 1);
+            s += 1;
+            if height(&collector) != before {
+                assert_eq!(count("getblocktemplate"), templates + 1, "read with the new block");
+                break;
+            }
+            templates = count("getblocktemplate");
+            assert!(s < 3600, "no block in an hour");
+        }
+        // A new block on the overview drops the template; back on the Mempool screen it is read
+        // at once, though the last read is within its period.
+        collector.show(Screen::Overview, Duration::from_secs(s));
+        let at_overview = height(&collector);
+        while height(&collector) == at_overview {
+            run(&mut collector, &clock, s, 1);
+            s += 1;
+            assert!(s < 7200, "no block in an hour");
+        }
+        assert!(collector.overview().template.is_none());
+        let templates = count("getblocktemplate");
+        collector.show(Screen::Mempool, Duration::from_secs(s));
+        collector.step(Duration::from_secs(s), clock.load(Ordering::SeqCst));
+        assert_eq!(count("getblocktemplate"), templates + 1);
     }
 
     /// Straight from the overview to the Mempool screen, which reads the fee diagram every 5 s
