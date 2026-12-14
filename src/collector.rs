@@ -1143,6 +1143,8 @@ mod tests {
         fail: Option<&'static str>,
         /// Whether `getblockstats` answers for another block, as when the tip moves between calls.
         other_stats: bool,
+        /// Whether `getblockchaininfo` says the initial download is under way.
+        initial_download: bool,
     }
 
     impl Rpc for Counting {
@@ -1155,6 +1157,9 @@ mod tests {
             let mut value = self.node.answer(C::METHOD, &call.params())?;
             if self.other_stats && C::METHOD == "getblockstats" {
                 value["blockhash"] = serde_json::Value::from("0".repeat(64));
+            }
+            if self.initial_download && C::METHOD == "getblockchaininfo" {
+                value["initialblockdownload"] = serde_json::Value::from(true);
             }
             crate::rpc::decode::<C>(value)
         }
@@ -1179,7 +1184,14 @@ mod tests {
         let read = Arc::clone(&clock);
         let node = SimulatedNode::new(start, Arc::new(move || read.load(Ordering::SeqCst)));
         let calls = Arc::new(Mutex::new(BTreeMap::new()));
-        let rpc = Counting { node, calls: Arc::clone(&calls), batch_limit: usize::MAX, fail: None, other_stats: false };
+        let rpc = Counting {
+            node,
+            calls: Arc::clone(&calls),
+            batch_limit: usize::MAX,
+            fail: None,
+            other_stats: false,
+            initial_download: false,
+        };
         (Collector::new(rpc), clock, calls)
     }
 
@@ -1277,7 +1289,8 @@ mod tests {
         }
     }
 
-    /// A new tip is timed when it is read, but not the one found by the first read.
+    /// A new tip is timed when it is read, but not the one found by the first read, nor one reached
+    /// during the initial download, which leaves none timed.
     #[test]
     fn new_block_timed() {
         let (mut collector, clock, _) = collector();
@@ -1293,6 +1306,16 @@ mod tests {
         assert_eq!(collector.overview().new_block_at, Some(clock.load(Ordering::SeqCst)));
         run(&mut collector, &clock, s, 30);
         assert!(collector.overview().new_block_at < Some(clock.load(Ordering::SeqCst)));
+        collector.rpc.initial_download = true;
+        let timed = collector.overview().chain.as_ref().map(|c| c.blocks);
+        let mut s = s + 30;
+        let end = s + 3600;
+        while collector.overview().chain.as_ref().map(|c| c.blocks) == timed && s < end {
+            run(&mut collector, &clock, s, 1);
+            s += 1;
+        }
+        assert!(s < end, "no block in an hour");
+        assert_eq!(collector.overview().new_block_at, None);
     }
 
     /// In steady state on the overview, fewer calls a minute than the original's 672 (5
@@ -1426,6 +1449,19 @@ mod tests {
         // The chain, read on every screen, kept its rhythm throughout.
         assert_eq!(count("getblockchaininfo"), chain);
         assert_eq!(count("getblocktemplate"), 1);
+    }
+
+    /// Straight from the overview to the Mempool screen, which reads the fee diagram every 5 s
+    /// rather than 30: one read longer ago than that is read again at once.
+    #[test]
+    fn shorter_period_reads_at_once() {
+        let (mut collector, clock, calls) = collector();
+        run(&mut collector, &clock, 0, 11);
+        let count = |name: &str| calls.lock().unwrap().get(name).copied().unwrap_or(0);
+        assert_eq!(count("getmempoolfeeratediagram"), 1);
+        collector.show(Screen::Mempool, Duration::from_secs(11));
+        collector.step(Duration::from_secs(11), clock.load(Ordering::SeqCst));
+        assert_eq!(count("getmempoolfeeratediagram"), 2);
     }
 
     /// The interval can be changed, within its bounds; the next reads fall on the new interval's
