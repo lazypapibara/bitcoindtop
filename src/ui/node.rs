@@ -17,7 +17,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::app::App;
+use super::app::{App, WidthKey};
 use super::common::{self, Ctx, DISK, FRAME, dot, fg, kv, l, network_name, points, put, share, v};
 use super::layout::{self, Need};
 use super::term::color::TermColor;
@@ -163,13 +163,13 @@ fn full(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) -> bool {
 /// content, and at least [`LEAST`] or those; the panels whose lines would be clipped go first, and
 /// those with meters or graphs take what is left.
 fn need(ctx: &Ctx<'_>, part: Part, most: u16, wide: bool) -> Need {
-    let key = format!("node {part:?} {wide}");
+    let key = WidthKey { screen: "node", panel: part as u8, full: wide };
     let full = if part == Part::Processes {
         // Every column and room for a program's name, whatever the processes listed: the list
         // changes at every reading, and its first has no CPU shares yet.
-        common::steady(ctx, &key, PROCESSES_FULL.saturating_add(FRAME)).min(most)
+        common::steady(ctx, key, PROCESSES_FULL.saturating_add(FRAME)).min(most)
     } else {
-        common::steady_natural(ctx, &key, FRAME, most, |width| build(ctx, part, width, wide).lines)
+        common::steady_natural(ctx, key, FRAME, most, |width| build(ctx, part, width, wide).lines)
     };
     // Panels whose lines are clipped when narrower go before those that shorten what they show.
     let shortens = matches!(part, Part::Networks | Part::Disks | Part::Addresses | Part::Processes);

@@ -27,7 +27,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::app::App;
+use super::app::{App, WidthKey};
 use super::common::{
     Ctx, FRAME, PEER_TRAFFIC, dot, fg, fit, kv, l, network_color, network_name, none, points, put, rows, steady, v,
     whole,
@@ -40,6 +40,8 @@ use crate::model::peers::{self, PeerList};
 use crate::rpc::types::PeerInfo;
 use crate::{format, sanitize};
 
+/// Where the widest address the table has needed is kept, so its column doesn't jump about.
+const ADDRESS_WIDTH: WidthKey = WidthKey { screen: "peers", panel: 0, full: false };
 /// The fewest rows the table gets: a heading and two peers, in their panel.
 const TABLE: u16 = 5;
 /// The width of the detail beside the table in the wide layout, with room to spare.
@@ -100,7 +102,7 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols
     } else if wide {
         // The table first, until every column and the longest address show; the detail beside it
         // from its least to its full width.
-        let longest = steady(&ctx, "peers address", longest_address(&ctx, &sorted));
+        let longest = steady(&ctx, ADDRESS_WIDTH, longest_address(&ctx, &sorted));
         let (least, full) = table_widths(longest);
         let widths =
             layout::share(table_area.width, &[Need::new(least, full), Need::new(DETAIL_LEAST, DETAIL_WIDE).at(1)]);
@@ -562,7 +564,7 @@ fn table(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, sorted: &[&PeerInfo],
         return;
     }
     let width = usize::from(inner.width);
-    let longest = steady(ctx, "peers address", longest_address(ctx, sorted));
+    let longest = steady(ctx, ADDRESS_WIDTH, longest_address(ctx, sorted));
     let (columns, address) = fitting(width, usize::from(longest));
     let col_width = |c: Col| if c == Col::Address { address + 1 } else { c.shape().1 };
     let heads: Vec<(&str, usize, bool)> = columns.iter().map(|&c| (c.shape().0, col_width(c), c.right())).collect();

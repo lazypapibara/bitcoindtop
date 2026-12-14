@@ -7,7 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use super::app::App;
+use super::app::{App, WidthKey};
 use super::layout;
 use super::term::color::TermColor;
 use super::theme::{Styles, Theme};
@@ -120,13 +120,13 @@ fn shows_all(build: &impl Fn(usize) -> Vec<Line<'static>>, all: &[Result<String,
 /// is built; otherwise the narrowest is searched for again.
 pub(super) fn steady_natural(
     ctx: &Ctx<'_>,
-    key: &str,
+    key: WidthKey,
     frame: u16,
     most: u16,
     build: impl Fn(usize) -> Vec<Line<'static>>,
 ) -> u16 {
     let inner_most = usize::from(most.saturating_sub(frame));
-    let kept = ctx.app.widths.borrow().iter().find(|(name, _)| name == key).map(|&(_, width)| width);
+    let kept = ctx.app.widths.borrow().iter().find(|(name, _)| *name == key).map(|&(_, width)| width);
     let inner = match kept.map(|width| usize::from(width.saturating_sub(frame))) {
         Some(inner) if inner <= inner_most && shows_all(&build, &tokens(&build(inner_most)), inner) => inner,
         _ => natural_width(1, inner_most, &build),
@@ -137,15 +137,15 @@ pub(super) fn steady_natural(
 /// `width`, or the most the panel `key` has needed since the window last changed size, whichever
 /// is wider: a panel grows when a value needs more columns, and keeps them, so its border
 /// doesn't move back and forth as values change by a character.
-pub(super) fn steady(ctx: &Ctx<'_>, key: &str, width: u16) -> u16 {
+pub(super) fn steady(ctx: &Ctx<'_>, key: WidthKey, width: u16) -> u16 {
     let mut widths = ctx.app.widths.borrow_mut();
-    match widths.iter_mut().find(|(name, _)| name == key) {
+    match widths.iter_mut().find(|(name, _)| *name == key) {
         Some((_, most)) => {
             *most = (*most).max(width);
             *most
         }
         None => {
-            widths.push((key.to_owned(), width));
+            widths.push((key, width));
             width
         }
     }
@@ -472,22 +472,23 @@ mod tests {
             builds.set(builds.get() + 1);
             vec![Line::raw(fit(text.get(), width))]
         };
+        const PANEL: WidthKey = WidthKey { screen: "test", panel: 0, full: true };
         // Searched for: 14 columns of text and 4 of frame.
-        assert_eq!(steady_natural(&ctx, "panel", 4, 100, build), 18);
+        assert_eq!(steady_natural(&ctx, PANEL, 4, 100, build), 18);
         assert!(builds.get() > 2);
         // The same content: the widest and the kept width only.
         builds.set(0);
-        assert_eq!(steady_natural(&ctx, "panel", 4, 100, build), 18);
+        assert_eq!(steady_natural(&ctx, PANEL, 4, 100, build), 18);
         assert_eq!(builds.get(), 2);
         // Longer content no longer fits the kept width: searched for again, and wider.
         text.set("Height 900,018 · in sync");
-        assert_eq!(steady_natural(&ctx, "panel", 4, 100, build), 28);
+        assert_eq!(steady_natural(&ctx, PANEL, 4, 100, build), 28);
         // Shorter content keeps the width.
         text.set("Height 1");
-        assert_eq!(steady_natural(&ctx, "panel", 4, 100, build), 28);
+        assert_eq!(steady_natural(&ctx, PANEL, 4, 100, build), 28);
         // Never wider than the row.
         text.set("Height 900,018 · in sync · verified 100.00% · 10 out · 6 in");
-        assert_eq!(steady_natural(&ctx, "panel", 4, 40, build), 40);
+        assert_eq!(steady_natural(&ctx, PANEL, 4, 40, build), 40);
     }
 
     /// Blanks at a line's end don't count, wherever they are among its spans.
