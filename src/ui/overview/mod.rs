@@ -800,7 +800,7 @@ fn mempool_graph(ctx: &Ctx<'_>, history: &History, width: usize, rows: usize) ->
 /// on in minutes, which move on with the next update, so the screen needn't draw every second.
 fn last_block_age(ctx: &Ctx<'_>, seconds: f64) -> String {
     if seconds < 60.0 {
-        ctx.app.ticking.set(true);
+        ctx.app.view.ticking.set(true);
         format::duration(seconds)
     } else {
         format::age(seconds)
@@ -850,7 +850,7 @@ fn traffic_history(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
 /// The initial block download (7a): progress, speed, time left.
 fn download(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     // The tip's date and the time left count seconds.
-    ctx.app.ticking.set(true);
+    ctx.app.view.ticking.set(true);
     let block = widgets::panel("Initial block download", ctx.theme.accent.chain, &ctx.styles, ctx.symbols);
     let inner = usize::from(block.inner(area).width);
     let overview = ctx.app.overview.as_deref();

@@ -193,7 +193,7 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols
     let listed = rows(app);
     let keys: Vec<(bool, u64)> = listed.iter().map(|r| r.key).collect();
     let selected = selected_row(view, &keys);
-    app.events_beside.set(wide);
+    app.view.events_beside.set(wide);
     let chosen = selected.and_then(|row| listed.get(row)).map(|r| r.event);
     if view.detail && !wide {
         detail(frame, body, &ctx, chosen);

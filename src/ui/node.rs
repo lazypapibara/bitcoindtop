@@ -136,7 +136,7 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols
     let ctx = Ctx { app, theme, styles: theme.styles(), symbols, now };
     let built = Built::default();
     if area.width >= ALL_WIDTH && full(frame, area, &ctx, &built) {
-        app.node_all.set(true);
+        app.view.node_all.set(true);
         return;
     }
     let rows: Vec<(u8, Row)> = rows_for(area.width)
@@ -144,7 +144,7 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols
         .map(|(priority, parts)| (priority, measure(&ctx, &built, parts, area.width)))
         .collect();
     let (shown, hidden) = choose(area, &rows);
-    app.node_all.set(hidden.is_empty());
+    app.view.node_all.set(hidden.is_empty());
     if app.node_more && !hidden.is_empty() {
         place(frame, area, &ctx, &built, &hidden, &[("Esc", "back")]);
     } else {

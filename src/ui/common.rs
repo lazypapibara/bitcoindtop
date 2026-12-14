@@ -139,7 +139,7 @@ pub(super) fn steady_natural<L: Borrow<Vec<Line<'static>>>>(
     build: impl Fn(usize) -> L,
 ) -> u16 {
     let inner_most = usize::from(most.saturating_sub(frame));
-    let kept = ctx.app.widths.borrow().iter().find(|(name, _)| *name == key).map(|&(_, width)| width);
+    let kept = ctx.app.view.widths.borrow().iter().find(|(name, _)| *name == key).map(|&(_, width)| width);
     let inner = match kept.map(|width| usize::from(width.saturating_sub(frame))) {
         Some(inner) if inner <= inner_most && shows_all(&build, &tokens(build(inner_most).borrow()), inner) => inner,
         _ => natural_width(1, inner_most, &build),
@@ -185,7 +185,7 @@ impl<F: Fn(usize) -> Vec<Line<'static>>> Builds<F> {
 /// is wider: a panel grows when a value needs more columns, and keeps them, so its border
 /// doesn't move back and forth as values change by a character.
 pub(super) fn steady(ctx: &Ctx<'_>, key: WidthKey, width: u16) -> u16 {
-    let mut widths = ctx.app.widths.borrow_mut();
+    let mut widths = ctx.app.view.widths.borrow_mut();
     match widths.iter_mut().find(|(name, _)| *name == key) {
         Some((_, most)) => {
             *most = (*most).max(width);

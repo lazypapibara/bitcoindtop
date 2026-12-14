@@ -725,7 +725,7 @@ fn node_unreachable() {
 fn ticking_frames() {
     let ticks = |app: &App, width, height| {
         render(app, width, height);
-        app.ticking.get()
+        app.view.ticking.get()
     };
     let overview = live(Screen::Overview);
     assert!(!ticks(&overview, 160, 48) && !ticks(&overview, 80, 24));
@@ -765,7 +765,7 @@ fn new_block_lights_the_node() {
     app.overview.as_mut().unwrap().last_block.as_mut().unwrap().stats.time = block_time;
     app.overview.as_mut().unwrap().new_block_at = Some(app.now - 9);
     let lit = lit_cells(&app);
-    assert!(app.ticking.get());
+    assert!(app.view.ticking.get());
     assert!(render(&app, 160, 48).contains("9s ago"), "the age counts from the new block");
     app.overview.as_mut().unwrap().new_block_at = Some(app.now - 10);
     // Other panels may share the colour: the centre's top and bottom borders are the difference.
@@ -774,7 +774,7 @@ fn new_block_lights_the_node() {
     assert!(render(&app, 160, 48).contains("10s ago"), "unlit as its age passes ten seconds");
     app.overview.as_mut().unwrap().new_block_at = Some(app.now - 60);
     assert_eq!(lit_cells(&app), unlit);
-    assert!(!app.ticking.get());
+    assert!(!app.view.ticking.get());
     // A tip found already there counts from the block's own time, here ahead of the clock.
     app.overview.as_mut().unwrap().new_block_at = None;
     assert!(render(&app, 160, 48).contains("0s ago"));

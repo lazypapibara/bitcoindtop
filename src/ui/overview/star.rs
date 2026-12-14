@@ -329,7 +329,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
         let lit =
             overview.new_block_at.is_some_and(|at| ctx.app.now.checked_sub(at).is_some_and(|age| age < NEW_BLOCK_LIT));
         if lit {
-            ctx.app.ticking.set(true);
+            ctx.app.view.ticking.set(true);
         }
         let color = if lit { ctx.theme.star.line_block } else { ctx.theme.accent.chain };
         let block = Block::bordered().border_set(set).border_style(fg(color));
