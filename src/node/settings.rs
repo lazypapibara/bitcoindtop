@@ -85,6 +85,12 @@ pub enum SettingsError {
         /// What it should be.
         expected: &'static str,
     },
+    /// A user was given without the password, or the password without a user. The cookie isn't
+    /// used in their place: it has every right on the node, more than the user may have.
+    Unpaired {
+        /// Whether the user is the one given, rather than the password.
+        user: bool,
+    },
     /// No data directory was given and `HOME` isn't set.
     NoHome,
 }
@@ -108,6 +114,13 @@ impl fmt::Display for SettingsError {
             Self::InvalidConf { option, expected } => {
                 write!(f, "{option} in bitcoin.conf can't be used: expected {expected}")
             }
+            Self::Unpaired { user: true } => {
+                f.write_str("an RPC user is set but BITCOIN_RPC_PASSWORD isn't: set both, or neither to use the cookie")
+            }
+            Self::Unpaired { user: false } => f.write_str(
+                "BITCOIN_RPC_PASSWORD is set but no RPC user is: set --rpc-user or BITCOIN_RPC_USER too, or neither \
+                 to use the cookie",
+            ),
             Self::NoHome => f.write_str("HOME isn't set, so the node's data directory can't be found; use --datadir"),
         }
     }
@@ -221,11 +234,10 @@ pub fn resolve(requested: &Requested, env: impl Fn(&str) -> Option<OsString>) ->
     });
     let password = match (user, password) {
         (Some(user), Some(password)) => Some((user, password)),
-        (Some(_), None) | (None, Some(_)) => {
-            warnings.push("a user and a password are needed together; using the cookie".to_owned());
-            None
-        }
-        (None, None) => match (conf.get("rpcuser"), conf.get("rpcpassword")) {
+        (Some(_), None) => return Err(SettingsError::Unpaired { user: true }),
+        (None, Some(_)) => return Err(SettingsError::Unpaired { user: false }),
+        // An empty rpcpassword= is no password, as for Core's own tools, which then use the cookie.
+        (None, None) => match (conf.get("rpcuser"), conf.get("rpcpassword").filter(|value| !value.is_empty())) {
             (Some(user), Some(_)) if !is_valid_rpc_user(user) => {
                 return Err(SettingsError::InvalidConf { option: "rpcuser", expected: RPC_USER_EXPECTED });
             }
@@ -397,6 +409,34 @@ mod tests {
         assert_eq!((user.as_str(), password.expose(), settings.endpoint.port), ("carol", "pw", 7000));
     }
 
+    /// A user without the password, or the password without a user, is an error rather than the
+    /// cookie in their place; an empty `rpcpassword=` in `bitcoin.conf` is no password.
+    #[test]
+    fn credentials_in_pairs() {
+        let home = TempDir::new("rpc-pairs");
+        let resolve_with = |requested: &Requested, conf: &str, vars: &[(&'static str, &str)]| {
+            write(home.path(), ".bitcoin/bitcoin.conf", conf);
+            let mut env: HashMap<&str, OsString> = vars.iter().map(|(k, v)| (*k, OsString::from(v))).collect();
+            env.insert("HOME", home.path().as_os_str().to_owned());
+            resolve(requested, |name| env.get(name).cloned())
+        };
+        let flag = Requested { user: Some("carol".into()), ..Requested::default() };
+        let none = Requested::default();
+        for (requested, vars) in [(&flag, &[][..]), (&none, &[("BITCOIN_RPC_USER", "carol")][..])] {
+            let error = resolve_with(requested, "rpcuser=alice\nrpcpassword=secret\n", vars).unwrap_err();
+            assert_eq!(error, SettingsError::Unpaired { user: true });
+            assert!(error.to_string().contains("BITCOIN_RPC_PASSWORD isn't"), "{error}");
+            // An empty password is no password.
+            let empty = [vars, &[("BITCOIN_RPC_PASSWORD", "")]].concat();
+            assert_eq!(resolve_with(requested, "", &empty).unwrap_err(), SettingsError::Unpaired { user: true });
+        }
+        let error = resolve_with(&none, "rpcuser=alice\n", &[("BITCOIN_RPC_PASSWORD", "pw")]).unwrap_err();
+        assert_eq!(error, SettingsError::Unpaired { user: false });
+        assert!(error.to_string().contains("--rpc-user"), "{error}");
+        let settings = resolve_with(&none, "rpcuser=alice\nrpcpassword=\n", &[]).unwrap();
+        assert!(settings.password.is_none() && settings.warnings.is_empty());
+    }
+
     /// An explicit `bitcoin.conf`, and the data directory and cookie file named in one
     /// (`test_explicit_conf_path`, `test_datadir_and_cookie_file_from_conf`).
     #[test]
@@ -417,8 +457,8 @@ mod tests {
     fn warnings_and_errors() {
         let home = TempDir::new("rpc-warn");
         write(home.path(), ".bitcoin/bitcoin.conf", &format!("rpcport=abc\nrpcuser={}\n", "x".repeat(5000)));
-        let settings = resolve_in(home.path(), &Requested::default(), &[("BITCOIN_RPC_USER", "u")]);
-        assert_eq!(settings.warnings.len(), 2, "{:?}", settings.warnings);
+        let settings = resolve_in(home.path(), &Requested::default(), &[]);
+        assert_eq!(settings.warnings.len(), 1, "{:?}", settings.warnings);
         assert!(settings.password.is_none());
 
         let env: HashMap<&str, OsString> =

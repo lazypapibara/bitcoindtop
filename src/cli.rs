@@ -385,7 +385,7 @@ Options:
       --allow-remote-rpc  Connect to an RPC host outside this machine and the local network,
                           though the credentials travel unencrypted; prefer an SSH tunnel
       --rpc-user USER     The RPC user, with the password in BITCOIN_RPC_PASSWORD; without
-                          it, the cookie is used, for a node on this machine only
+                          either, the cookie is used, for a node on this machine only
       --color DEPTH       Colours: auto (default), truecolor, 256, 16 or none
       --no-palette-query  Don't ask the terminal for its colours
       --theme THEME       The colours: terminal (default, the terminal's own), a bundled theme, or

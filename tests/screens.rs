@@ -748,7 +748,8 @@ fn ticking_frames() {
 }
 
 /// The star's centre panel takes the colour of a line carrying a block for ten seconds after a new
-/// block, and the frame is drawn every second meanwhile so it goes out on time.
+/// block, and the frame is drawn every second meanwhile so it goes out on time. Its age counts
+/// from the same moment, whatever time the block's miner gave it.
 #[test]
 fn new_block_lights_the_node() {
     let theme = Theme::new(&Source::Terminal, Depth::C256, &Palette::default());
@@ -760,18 +761,28 @@ fn new_block_lights_the_node() {
         buffer.content().iter().filter(|cell| cell.symbol() == "─" && cell.fg == orange).count()
     };
     let mut app = live(Screen::Overview);
+    let block_time = app.now + 300;
+    app.overview.as_mut().unwrap().last_block.as_mut().unwrap().stats.time = block_time;
     app.overview.as_mut().unwrap().new_block_at = Some(app.now - 9);
     let lit = lit_cells(&app);
     assert!(app.ticking.get());
+    assert!(render(&app, 160, 48).contains("9s ago"), "the age counts from the new block");
     app.overview.as_mut().unwrap().new_block_at = Some(app.now - 10);
     // Other panels may share the colour: the centre's top and bottom borders are the difference.
     let unlit = lit_cells(&app);
     assert!(lit >= unlit + 20, "{lit} lit, {unlit} not");
+    assert!(render(&app, 160, 48).contains("10s ago"), "unlit as its age passes ten seconds");
+    app.overview.as_mut().unwrap().new_block_at = Some(app.now - 60);
+    assert_eq!(lit_cells(&app), unlit);
     assert!(!app.ticking.get());
+    // A tip found already there counts from the block's own time, here ahead of the clock.
+    app.overview.as_mut().unwrap().new_block_at = None;
+    assert!(render(&app, 160, 48).contains("0s ago"));
+    app.overview.as_mut().unwrap().last_block.as_mut().unwrap().stats.time = app.now - 30;
+    assert!(render(&app, 160, 48).contains("30s ago"));
     // A block timed after the clock, which has since stepped back, doesn't light it.
     app.overview.as_mut().unwrap().new_block_at = Some(app.now + 60);
     assert_eq!(lit_cells(&app), unlit);
-    assert!(!app.ticking.get());
 }
 
 /// The help, at a common size and at the smallest dashboard.

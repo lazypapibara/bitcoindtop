@@ -54,16 +54,25 @@ pub struct Row<'a> {
     pub event: &'a Event,
 }
 
-/// Every event, latest first: the collector's and the UI's, merged.
-fn all(app: &App) -> Vec<Row<'_>> {
+/// Every event, the collector's and the UI's, in no order.
+fn unsorted(app: &App) -> impl Iterator<Item = Row<'_>> {
     let collected = app.overview.as_ref().map(|o| o.events.iter());
-    let mut rows: Vec<Row<'_>> = collected
+    collected
         .into_iter()
         .flatten()
         .map(|event| Row { key: (false, event.id), event })
         .chain(app.events.iter().map(|event| Row { key: (true, event.id), event }))
-        .collect();
-    rows.sort_by(|a, b| b.event.time.cmp(&a.event.time).then(b.key.cmp(&a.key)));
+}
+
+/// Where a row comes in the list, the latest first: by time, then by key.
+fn order(row: &Row<'_>) -> (u64, (bool, u64)) {
+    (row.event.time, row.key)
+}
+
+/// Every event, latest first: the collector's and the UI's, merged.
+fn all(app: &App) -> Vec<Row<'_>> {
+    let mut rows: Vec<Row<'_>> = unsorted(app).collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(order(row)));
     rows
 }
 
@@ -462,9 +471,12 @@ pub(super) fn recent(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
 /// The overview's banner: the latest error of the last [`BANNER_SECONDS`], if any, in `width`
 /// cells.
 pub(super) fn banner(ctx: &Ctx<'_>, width: usize) -> Option<Line<'static>> {
-    let row = all(ctx.app).into_iter().find(|row| {
-        row.event.kind.severity() == Severity::Error && row.event.time.saturating_add(BANNER_SECONDS) >= ctx.now
-    })?;
+    // The latest of them, found in one pass rather than by sorting every event.
+    let row = unsorted(ctx.app)
+        .filter(|row| {
+            row.event.kind.severity() == Severity::Error && row.event.time.saturating_add(BANNER_SECONDS) >= ctx.now
+        })
+        .max_by_key(order)?;
     let lead = format!(" ✖ {} ", time::clock(row.event.time));
     let tail = " · 6 Events ";
     let room = width.saturating_sub(lead.chars().count() + tail.chars().count());
@@ -557,6 +569,14 @@ mod tests {
         let shown = banner(&ctx(1_800_000_000 + 600), 80).map(|l| l.to_string());
         assert!(shown.is_some_and(|l| l.contains("Disk space is too low!") && l.contains("6 Events")));
         assert!(banner(&ctx(1_800_000_000 + BANNER_SECONDS + 1), 80).is_none());
+        // The latest error, not a later event of another severity.
+        let error = |text: &str| Kind::Log { severity: Severity::Error, text: text.into() };
+        let warning = Kind::Log { severity: Severity::Warning, text: "later".into() };
+        let app = app_with(vec![error("first"), error("second"), warning]);
+        let ctx =
+            Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now: 1_800_000_200 };
+        let shown = banner(&ctx, 80).map(|l| l.to_string()).unwrap();
+        assert!(shown.contains("second") && !shown.contains("first") && !shown.contains("later"), "{shown}");
     }
 
     /// Without the date column a line starts with the time alone while every event is from today,

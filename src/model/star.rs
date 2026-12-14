@@ -6,14 +6,18 @@
 //!   take theirs in id order. So a dot never moves round the circle, and new ones spread out.
 //! - **Distance**: the connected peers ranked by their last ping, fastest nearest, those not pinged
 //!   yet last; the square root of the rank spreads them evenly over the disc's area.
-//! - **Disconnected peers** keep their place for ten minutes, as a hollow dot; only the latest
-//!   [`MOST_GONE`] do, so a node that churns through peers can't fill the star.
+//! - **Disconnected peers** keep their place for ten minutes from the last reading that found them
+//!   connected, as a hollow dot; only the latest [`MOST_GONE`] do, so a node that churns through
+//!   peers can't fill the star. Peers aren't read while other screens are open, so those that left
+//!   meanwhile count from before, and the ones long gone don't show as just gone.
 //! - **Activity**: the peers that sent a new transaction since the last reading, and the peer that
 //!   sent the latest block, which stays it until another sends a newer one.
 //!
-//! Peer ids only grow while the node runs, so a new peer with an id lower than one already seen, or
-//! a peer whose connection time changed, means the node restarted, or another node answers: the
-//! star starts again.
+//! Peer ids only grow while the node runs, so new peers below the highest id seen with none at or
+//! above it and none of the earlier ones still connected, or a peer whose connection time changed,
+//! mean the node restarted, or another node answers: the star starts again. One new peer below the
+//! highest isn't enough on its own: two connections opened at once can join the node's list in
+//! either order, and the higher one may have left by then.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -80,6 +84,8 @@ pub struct Star {
     block: Option<(u64, u64)>,
     /// The highest id seen.
     highest: Option<u64>,
+    /// When the last reading was made, seconds since 1970.
+    read_at: Option<u64>,
 }
 
 impl Star {
@@ -100,9 +106,13 @@ impl Star {
 
     /// Takes a new reading, `current`, made `unix` seconds since 1970, after `previous`.
     pub fn update(&mut self, previous: &[PeerInfo], current: &[PeerInfo], unix: u64) {
+        // A restarted node keeps none of its connections: one still there, same id and connection
+        // time, means the node ran on.
+        let continues = current.iter().any(|p| self.points.get(&p.id).is_some_and(|point| point.since == p.conntime));
+        let all_below = self.highest.is_some_and(|highest| current.iter().all(|p| p.id < highest));
         let restarted = current.iter().any(|p| match self.points.get(&p.id) {
             Some(point) => point.since != p.conntime,
-            None => self.highest.is_some_and(|highest| p.id < highest),
+            None => all_below && !continues,
         });
         if restarted {
             *self = Self::default();
@@ -121,11 +131,13 @@ impl Star {
             self.block = Some((newest.id, newest.last_block));
         }
         let connected: BTreeSet<u64> = current.iter().map(|p| p.id).collect();
+        // Gone since the last reading that found it connected.
+        let last_seen = self.read_at.unwrap_or(unix);
         for (id, point) in &mut self.points {
             if connected.contains(id) {
                 point.gone = None;
             } else if point.gone.is_none() {
-                point.gone = Some(unix);
+                point.gone = Some(last_seen);
             }
         }
         self.points.retain(|_, point| point.gone.is_none_or(|gone| unix.saturating_sub(gone) <= GONE_FOR));
@@ -146,6 +158,7 @@ impl Star {
             }
         }
         self.highest = self.highest.max(current.iter().map(|p| p.id).max());
+        self.read_at = Some(unix);
         self.rank(current);
     }
 
@@ -301,7 +314,8 @@ mod tests {
         assert_eq!(distance(3), (0.5_f64 / 4.0).sqrt());
     }
 
-    /// Disconnected peers stay ten minutes, keeping their angle; a newcomer avoids them.
+    /// Disconnected peers stay ten minutes from when they were last seen, keeping their angle; a
+    /// newcomer avoids them.
     #[test]
     fn gone_peers() {
         let mut star = Star::default();
@@ -309,14 +323,29 @@ mod tests {
         star.update(&[], &two, 5000);
         let one = vec![peer(1, "inbound", None, 0, 0)];
         star.update(&two, &one, 5004);
-        assert_eq!(star.points()[&2].gone, Some(5004));
+        assert_eq!(star.points()[&2].gone, Some(5000));
         let mut again = one.clone();
         again.push(peer(3, "feeler", None, 0, 0));
         star.update(&one, &again, 5006);
         assert_eq!(star.points()[&3].angle, 0.25);
         assert_eq!(star.points()[&3].kind, Kind::Other);
-        star.update(&again, &again, 5004 + GONE_FOR + 1);
+        star.update(&again, &again, 5000 + GONE_FOR);
+        assert!(star.points().contains_key(&2));
+        star.update(&again, &again, 5000 + GONE_FOR + 1);
         assert!(!star.points().contains_key(&2));
+    }
+
+    /// Back after a long while on screens that don't read peers: those that left meanwhile count
+    /// from the last reading that saw them, so the ones long gone don't show.
+    #[test]
+    fn gone_while_not_read() {
+        let mut star = Star::default();
+        let two = vec![peer(1, "inbound", None, 0, 0), peer(2, "inbound", None, 0, 0)];
+        star.update(&[], &two, 5000);
+        let one = vec![peer(1, "inbound", None, 0, 0)];
+        star.update(&two, &one, 5000 + GONE_FOR + 300);
+        assert!(!star.points().contains_key(&2));
+        assert!(star.points().contains_key(&1));
     }
 
     /// New transactions since the last reading, and the latest block's sender until a newer block.
@@ -349,6 +378,43 @@ mod tests {
         star.update(&before, &after, 5100);
         assert_eq!(star.points().keys().copied().collect::<Vec<_>>(), vec![0]);
         assert_eq!(star.points()[&0].angle, 0.0);
+    }
+
+    /// A new peer below the highest id, with a higher one still connected: two connections that
+    /// joined the node's list out of order, not a restart. Angles, the block's sender and gone
+    /// peers are kept.
+    #[test]
+    fn out_of_order_ids() {
+        let mut star = Star::default();
+        let first =
+            vec![peer(40, "inbound", None, 0, 7), peer(41, "inbound", None, 0, 0), peer(43, "inbound", None, 0, 0)];
+        star.update(&[], &first, 5000);
+        let second = vec![peer(40, "inbound", None, 0, 7), peer(43, "inbound", None, 0, 0)];
+        star.update(&first, &second, 5004);
+        let angles: Vec<f64> = [40, 41, 43].iter().map(|id| star.points()[id].angle).collect();
+        let mut third = second.clone();
+        third.push(peer(42, "outbound-full-relay", None, 0, 0));
+        star.update(&second, &third, 5008);
+        assert_eq!([40, 41, 43].map(|id| star.points()[&id].angle).to_vec(), angles);
+        assert_eq!(star.points()[&41].gone, Some(5000));
+        assert!(star.points().contains_key(&42));
+        assert_eq!(star.block_peer(), Some(40));
+    }
+
+    /// The same, with the highest peer gone by the reading that finds the lower newcomer: a peer
+    /// still connected since before says the node ran on.
+    #[test]
+    fn out_of_order_after_the_highest_left() {
+        let mut star = Star::default();
+        let first =
+            vec![peer(40, "inbound", None, 0, 7), peer(41, "inbound", None, 0, 0), peer(43, "inbound", None, 0, 0)];
+        star.update(&[], &first, 5000);
+        let angles: Vec<f64> = [40, 41, 43].iter().map(|id| star.points()[id].angle).collect();
+        let second = vec![peer(40, "inbound", None, 0, 0), peer(42, "outbound-full-relay", None, 0, 0)];
+        star.update(&first, &second, 5004);
+        assert_eq!([40, 41, 43].map(|id| star.points()[&id].angle).to_vec(), angles);
+        assert_eq!((star.points()[&41].gone, star.points()[&43].gone), (Some(5000), Some(5000)));
+        assert_eq!(star.block_peer(), Some(40));
     }
 
     /// `peer` connected at `conntime`.

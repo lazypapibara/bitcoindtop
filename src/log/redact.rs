@@ -44,8 +44,7 @@ impl Redactor {
         // are sized for the longest form up front, so they never grow and leave a copy.
         let mut debug = String::with_capacity(text.len().saturating_mul(10));
         debug.extend(text.escape_debug());
-        let quoted = Zeroizing::new(serde_json::to_string(text).unwrap_or_default());
-        let forms = [debug, quoted.trim_matches('"').to_owned(), percent_encoded(text)];
+        let forms = [debug, json_escaped(text), percent_encoded(text)];
         self.add_one(secret.clone(), keep);
         for form in forms {
             self.add_one(Secret::new(form), keep);
@@ -99,6 +98,22 @@ impl Redactor {
     }
 }
 
+/// `text` as JSON writes it inside a string, without the quotes around it. Written into a buffer
+/// sized for its longest form and wiped after, so no copy of the secret is left unwiped.
+fn json_escaped(text: &str) -> String {
+    // JSON writes a control character as six bytes, `\u00XX`, and any other in two at most.
+    let mut json = Zeroizing::new(Vec::with_capacity(text.len().saturating_mul(6).saturating_add(2)));
+    if serde_json::to_writer(&mut *json, text).is_err() {
+        return String::new();
+    }
+    // One quote off each end: the secret's own last character may be an escaped quote.
+    std::str::from_utf8(&json)
+        .ok()
+        .and_then(|quoted| quoted.strip_prefix('"')?.strip_suffix('"'))
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
 /// `text` with every byte outside the unreserved set of RFC 3986 written as `%XX`.
 fn percent_encoded(text: &str) -> String {
     let mut out = String::with_capacity(text.len().saturating_mul(3));
@@ -141,6 +156,16 @@ mod tests {
             let masked = redactor.mask(&text);
             assert!(!masked.contains("ord"), "{text} -> {masked}");
         }
+    }
+
+    /// The JSON form loses only the quotes around it, even after a quote that ends the secret.
+    #[test]
+    fn json_form() {
+        assert_eq!(json_escaped("ab\""), "ab\\\"");
+        assert_eq!(json_escaped("\u{1}\"\\"), "\\u0001\\\"\\\\");
+        let password = "end\"";
+        let json = serde_json::to_string(password).unwrap();
+        assert_eq!(with(&[password]).mask(&json), "\"***\"");
     }
 
     /// Several secrets with escaped characters in one message are all masked, in every form; the

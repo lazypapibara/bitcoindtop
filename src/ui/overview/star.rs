@@ -396,9 +396,12 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
 fn centre_lines(ctx: &Ctx<'_>) -> Vec<Segment> {
     let overview = ctx.app.overview.as_deref();
     let height = overview.and_then(|o| o.chain.as_ref()).map_or_else(|| "–".to_owned(), |c| format::count(c.blocks));
-    let age = overview.and_then(|o| o.last_block.as_ref()).map_or_else(
+    // Counted from when the tip moved, as the border's colour is, so the two agree. The block's
+    // own time is set by its miner and can be minutes off either way, ahead of the clock too; it
+    // counts only for a tip that was already there.
+    let age = overview.and_then(|o| o.last_block.as_ref().map(|b| o.new_block_at.unwrap_or(b.stats.time))).map_or_else(
         || "–".to_owned(),
-        |b| format!("{} ago", super::last_block_age(ctx, ctx.now.saturating_sub(b.stats.time) as f64)),
+        |since| format!("{} ago", super::last_block_age(ctx, ctx.now.saturating_sub(since) as f64)),
     );
     let connections = overview
         .and_then(|o| o.network.as_ref())

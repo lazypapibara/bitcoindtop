@@ -41,7 +41,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -177,8 +177,8 @@ pub struct Overview {
     pub mining: Option<MiningInfo>,
     /// The tip block.
     pub last_block: Option<LastBlock>,
-    /// When the tip last moved to a new block, seconds since 1970; not at the first read, nor
-    /// during the initial download, when blocks come by the thousand.
+    /// When the tip moved to the block it is now, seconds since 1970; none for a tip found by the
+    /// first read or reached during the initial download, when blocks come by the thousand.
     pub new_block_at: Option<u64>,
     /// The recent blocks, newest first: the tip always, older ones read while the Blocks
     /// screen is open. Shared, since every update carries it and it changes once a block.
@@ -238,6 +238,26 @@ enum Group {
     NodeLog,
 }
 
+impl Group {
+    /// What the group reads on `screen`, one bit for each kind of reading the screen decides, so
+    /// that a switch can tell what the new screen needs and the one left didn't read.
+    fn reads(self, screen: Screen) -> u8 {
+        match (self, screen) {
+            // Network info on every screen; the peer list where a screen shows it.
+            (Self::Peers, Screen::Overview | Screen::Peers | Screen::Events | Screen::Node) => 0b11,
+            (Self::Fast | Self::Peers | Self::NodeLog, _)
+            | (Self::Heavy, Screen::Overview | Screen::Mempool)
+            | (Self::Template, Screen::Mempool)
+            | (Self::Blocks, Screen::Overview)
+            | (Self::Addresses, Screen::Peers | Screen::Node)
+            | (Self::Node, Screen::Node) => 0b01,
+            // The Blocks screen wants every recent block, the overview a dozen.
+            (Self::Blocks, Screen::Blocks) => 0b11,
+            _ => 0,
+        }
+    }
+}
+
 /// The node's log as the collector reads it.
 #[derive(Debug)]
 struct LogReader {
@@ -266,6 +286,8 @@ pub struct Collector<R> {
     sync: SyncRate,
     /// When each group is due next: fast, peers, heavy, template, blocks, addresses, node, node log.
     due: [Duration; 8],
+    /// When each group last ran, in the same order.
+    ran: [Option<Duration>; 8],
     /// The screen shown.
     screen: Screen,
     /// The tip whose per-block values have been read.
@@ -304,6 +326,7 @@ impl<R: Rpc> Collector<R> {
             traffic: TrafficRate::default(),
             sync: SyncRate::default(),
             due: [Duration::ZERO; 8],
+            ran: [None; 8],
             screen: Screen::default(),
             tip: None,
             tip_block: None,
@@ -377,12 +400,36 @@ impl<R: Rpc> Collector<R> {
         &self.overview
     }
 
-    /// Shows `screen` from `now`: what it needs is read at the next step.
+    /// Shows `screen` from `now`. A group that reads something there the screen left didn't is
+    /// read at the next step; one that reads the same, at once only if that is now older than its
+    /// period on the new screen. So moving from screen to screen doesn't read everything each time.
     pub fn show(&mut self, screen: Screen, now: Duration) {
-        if screen != self.screen {
-            self.screen = screen;
-            self.due = [now; 8];
+        if screen == self.screen {
+            return;
         }
+        let left = std::mem::replace(&mut self.screen, screen);
+        for (i, group, every) in self.groups() {
+            let (Some(due), Some(&ran)) = (self.due.get_mut(i), self.ran.get(i)) else { continue };
+            if group.reads(screen) & !group.reads(left) != 0 {
+                *due = now;
+            } else if let Some(ran) = ran {
+                *due = (*due).min(ran.saturating_add(every));
+            }
+        }
+    }
+
+    /// The groups with their place in [`Self::due`] and their period on the screen shown.
+    fn groups(&self) -> [(usize, Group, Duration); 8] {
+        [
+            (0, Group::Fast, self.interval),
+            (1, Group::Peers, self.interval * 2),
+            (2, Group::Heavy, if self.screen == Screen::Mempool { HEAVY } else { HEAVY_OVERVIEW }.max(self.interval)),
+            (3, Group::Template, TEMPLATE.max(self.interval)),
+            (4, Group::Blocks, self.interval),
+            (5, Group::Addresses, ADDRESSES.max(self.interval)),
+            (6, Group::Node, NODE.max(self.interval)),
+            (7, Group::NodeLog, NODE_LOG.max(self.interval)),
+        ]
     }
 
     /// When the next group is due; the node log's only when it is read, so an idle collector
@@ -396,17 +443,7 @@ impl<R: Rpc> Collector<R> {
     /// whether anything was read, so an idle group doesn't send the UI a copy of what it has.
     pub fn step(&mut self, now: Duration, unix: u64) -> bool {
         let mut read = false;
-        let groups = [
-            (0, Group::Fast, self.interval),
-            (1, Group::Peers, self.interval * 2),
-            (2, Group::Heavy, if self.screen == Screen::Mempool { HEAVY } else { HEAVY_OVERVIEW }.max(self.interval)),
-            (3, Group::Template, TEMPLATE.max(self.interval)),
-            (4, Group::Blocks, self.interval),
-            (5, Group::Addresses, ADDRESSES.max(self.interval)),
-            (6, Group::Node, NODE.max(self.interval)),
-            (7, Group::NodeLog, NODE_LOG.max(self.interval)),
-        ];
-        for (i, group, every) in groups {
+        for (i, group, every) in self.groups() {
             let Some(due) = self.due.get(i).copied() else { continue };
             if due > now || (group == Group::NodeLog && self.log.is_none()) {
                 continue;
@@ -431,6 +468,9 @@ impl<R: Rpc> Collector<R> {
                 // On the next whole multiple of its period on the session clock: the rhythm doesn't
                 // drift, and groups at the same period read together with the host's reader.
                 *slot = crate::time::next_tick(now, every);
+            }
+            if let Some(ran) = self.ran.get_mut(i) {
+                *ran = Some(now);
             }
         }
         read
@@ -500,9 +540,7 @@ impl<R: Rpc> Collector<R> {
                 (Some((from, old)), Some(_)) if !initial_download => Some((*from, self.moved(*from, old, height))),
                 _ => None,
             };
-            if moved.is_some() {
-                self.overview.new_block_at = Some(unix);
-            }
+            self.overview.new_block_at = moved.is_some().then_some(unix);
             self.tip_reads = 0;
             self.read_tip(height, &hash);
             self.per_block(height, tip_time);
@@ -1033,40 +1071,53 @@ pub fn spawn_system(
 /// wait between two fetches. Nothing runs when the route is off.
 ///
 /// The thread's SOCKS credentials are a [`crate::secret::Secret`], wiped when the thread ends: a
-/// thread still asleep when the process exits would never wipe them.
+/// thread still asleep when the process exits would never wipe them. `done` is closed once they
+/// are, or at once when nothing runs, so the UI can wait for that on closing.
 pub fn spawn_price(
     route: crate::price::Route,
     updates: SyncSender<Update>,
     stop: Receiver<()>,
-) -> io::Result<Option<JoinHandle<()>>> {
-    use crate::net::connector::Connector;
+    done: Sender<()>,
+) -> io::Result<()> {
     use crate::net::socks::Credentials;
     if matches!(route, crate::price::Route::Off(_)) {
-        return Ok(None);
+        return Ok(());
     }
     // One set of SOCKS credentials for the session, so Tor keeps one circuit for it.
     let credentials = Credentials::random()?;
     crate::log::crash::spawn("price", move || {
-        let connector = Connector::new(route.endpoints());
-        loop {
-            let result = crate::price::fetch(&connector, &route, &credentials).map_err(|error| {
-                let message = crate::log::chain(&error);
-                crate::warn!("price: {message}");
-                message
-            });
-            // Waits for room rather than dropping it: a price comes every five minutes, and the
-            // thread only sleeps meanwhile, so nothing piles up.
-            if updates.send(Update::Price(result)).is_err() {
-                return;
-            }
-            let random = crate::rand::u64().unwrap_or(0);
-            if let Err(RecvTimeoutError::Disconnected) | Ok(()) = stop.recv_timeout(crate::price::next_refresh(random))
-            {
-                return;
-            }
-        }
+        fetch_prices(&route, &credentials, &updates, &stop);
+        // Closed only once the credentials are wiped.
+        drop(credentials);
+        drop(done);
     })
-    .map(Some)
+    .map(drop)
+}
+
+/// The price thread's work: a fetch, then a wait, until the UI goes away or `stop` is closed.
+fn fetch_prices(
+    route: &crate::price::Route,
+    credentials: &crate::net::socks::Credentials,
+    updates: &SyncSender<Update>,
+    stop: &Receiver<()>,
+) {
+    let connector = crate::net::connector::Connector::new(route.endpoints());
+    loop {
+        let result = crate::price::fetch(&connector, route, credentials).map_err(|error| {
+            let message = crate::log::chain(&error);
+            crate::warn!("price: {message}");
+            message
+        });
+        // Waits for room rather than dropping it: a price comes every five minutes, and the
+        // thread only sleeps meanwhile, so nothing piles up.
+        if updates.send(Update::Price(result)).is_err() {
+            return;
+        }
+        let random = crate::rand::u64().unwrap_or(0);
+        if let Err(RecvTimeoutError::Disconnected) | Ok(()) = stop.recv_timeout(crate::price::next_refresh(random)) {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1092,6 +1143,8 @@ mod tests {
         fail: Option<&'static str>,
         /// Whether `getblockstats` answers for another block, as when the tip moves between calls.
         other_stats: bool,
+        /// Whether `getblockchaininfo` says the initial download is under way.
+        initial_download: bool,
     }
 
     impl Rpc for Counting {
@@ -1104,6 +1157,9 @@ mod tests {
             let mut value = self.node.answer(C::METHOD, &call.params())?;
             if self.other_stats && C::METHOD == "getblockstats" {
                 value["blockhash"] = serde_json::Value::from("0".repeat(64));
+            }
+            if self.initial_download && C::METHOD == "getblockchaininfo" {
+                value["initialblockdownload"] = serde_json::Value::from(true);
             }
             crate::rpc::decode::<C>(value)
         }
@@ -1128,7 +1184,14 @@ mod tests {
         let read = Arc::clone(&clock);
         let node = SimulatedNode::new(start, Arc::new(move || read.load(Ordering::SeqCst)));
         let calls = Arc::new(Mutex::new(BTreeMap::new()));
-        let rpc = Counting { node, calls: Arc::clone(&calls), batch_limit: usize::MAX, fail: None, other_stats: false };
+        let rpc = Counting {
+            node,
+            calls: Arc::clone(&calls),
+            batch_limit: usize::MAX,
+            fail: None,
+            other_stats: false,
+            initial_download: false,
+        };
         (Collector::new(rpc), clock, calls)
     }
 
@@ -1165,14 +1228,18 @@ mod tests {
         };
         let (updates, received) = std::sync::mpsc::sync_channel(1);
         let (stop, stopped) = std::sync::mpsc::channel();
-        let thread = spawn_price(route, updates, stopped).unwrap().unwrap();
+        let (done, ended) = std::sync::mpsc::channel();
+        spawn_price(route, updates, stopped, done).unwrap();
         assert!(matches!(received.recv_timeout(Duration::from_secs(10)), Ok(Update::Price(Err(_)))));
+        assert_eq!(ended.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "still running");
         drop(stop);
-        let start = Instant::now();
-        while !thread.is_finished() {
-            assert!(start.elapsed() < Duration::from_secs(5), "the price thread didn't stop");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Err(RecvTimeoutError::Disconnected));
+        // Nothing runs when the route is off, and that is said at once.
+        let (updates, _received) = std::sync::mpsc::sync_channel(1);
+        let (_stop, stopped) = std::sync::mpsc::channel();
+        let (done, ended) = std::sync::mpsc::channel();
+        spawn_price(crate::price::Route::Off(crate::price::OffReason::Disabled), updates, stopped, done).unwrap();
+        assert_eq!(ended.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
     }
 
     /// A new tip whose block can't be read when it comes, or whose statistics are of another block,
@@ -1222,7 +1289,8 @@ mod tests {
         }
     }
 
-    /// A new tip is timed when it is read, but not the one found by the first read.
+    /// A new tip is timed when it is read, but not the one found by the first read, nor one reached
+    /// during the initial download, which leaves none timed.
     #[test]
     fn new_block_timed() {
         let (mut collector, clock, _) = collector();
@@ -1238,6 +1306,16 @@ mod tests {
         assert_eq!(collector.overview().new_block_at, Some(clock.load(Ordering::SeqCst)));
         run(&mut collector, &clock, s, 30);
         assert!(collector.overview().new_block_at < Some(clock.load(Ordering::SeqCst)));
+        collector.rpc.initial_download = true;
+        let timed = collector.overview().chain.as_ref().map(|c| c.blocks);
+        let mut s = s + 30;
+        let end = s + 3600;
+        while collector.overview().chain.as_ref().map(|c| c.blocks) == timed && s < end {
+            run(&mut collector, &clock, s, 1);
+            s += 1;
+        }
+        assert!(s < end, "no block in an hour");
+        assert_eq!(collector.overview().new_block_at, None);
     }
 
     /// In steady state on the overview, fewer calls a minute than the original's 672 (5
@@ -1275,7 +1353,7 @@ mod tests {
             assert_eq!(calls.get("getnetworkinfo"), Some(&15));
         }
         collector.show(Screen::Peers, Duration::from_millis(60_500));
-        assert_eq!(collector.next_due(), Duration::from_millis(60_500));
+        assert!(collector.next_due() <= Duration::from_millis(60_500));
         collector.step(Duration::from_millis(60_500), clock.load(Ordering::SeqCst));
         assert_eq!(calls.lock().unwrap().get("getpeerinfo"), Some(&1));
         assert_eq!(collector.overview().histories.peers.len(), 16);
@@ -1340,6 +1418,50 @@ mod tests {
         run(&mut collector, &clock, 150, 120);
         let calls = calls.lock().unwrap();
         assert_eq!((calls.get("getaddrmaninfo"), calls.get("listbanned")), (Some(&3), Some(&3)));
+    }
+
+    /// A new screen reads at once only what it needs and the screen left didn't read, or read
+    /// less often: moving through the screens doesn't read everything on every key.
+    #[test]
+    fn screen_switch_reads_what_is_new() {
+        let (mut collector, clock, calls) = collector();
+        run(&mut collector, &clock, 0, 11);
+        let count = |name: &str| calls.lock().unwrap().get(name).copied().unwrap_or(0);
+        let at = Duration::from_secs(11);
+        let unix = clock.load(Ordering::SeqCst);
+        let (chain, network, list) = (count("getblockchaininfo"), count("getnetworkinfo"), count("getpeerinfo"));
+        let diagram = count("getmempoolfeeratediagram");
+        assert_eq!(diagram, 1, "read at the start, every 30 s on the overview");
+        // The Peers screen adds the address manager; the peer list it shares was read at 8 s.
+        collector.show(Screen::Peers, at);
+        collector.step(at, unix);
+        assert_eq!(count("getaddrmaninfo"), 1);
+        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network, list));
+        // The Mempool screen adds the template, and reads the fee diagram every 5 s.
+        collector.show(Screen::Mempool, at);
+        collector.step(at, unix);
+        assert_eq!((count("getblocktemplate"), count("getmempoolfeeratediagram")), (1, diagram + 1));
+        // Back on the overview: the peer list again, which the Mempool screen didn't read, with the
+        // network info read in the same group.
+        collector.show(Screen::Overview, at);
+        collector.step(at, unix);
+        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network + 1, list + 1));
+        // The chain, read on every screen, kept its rhythm throughout.
+        assert_eq!(count("getblockchaininfo"), chain);
+        assert_eq!(count("getblocktemplate"), 1);
+    }
+
+    /// Straight from the overview to the Mempool screen, which reads the fee diagram every 5 s
+    /// rather than 30: one read longer ago than that is read again at once.
+    #[test]
+    fn shorter_period_reads_at_once() {
+        let (mut collector, clock, calls) = collector();
+        run(&mut collector, &clock, 0, 11);
+        let count = |name: &str| calls.lock().unwrap().get(name).copied().unwrap_or(0);
+        assert_eq!(count("getmempoolfeeratediagram"), 1);
+        collector.show(Screen::Mempool, Duration::from_secs(11));
+        collector.step(Duration::from_secs(11), clock.load(Ordering::SeqCst));
+        assert_eq!(count("getmempoolfeeratediagram"), 2);
     }
 
     /// The interval can be changed, within its bounds; the next reads fall on the new interval's

@@ -39,7 +39,7 @@ Highlights:
 Each [release](https://github.com/lazypapibara/bitcoindtop/releases) has a static binary for `x86_64` and one for `aarch64` (such as a Raspberry Pi on a 64-bit system), with nothing else to install. On the node, with the release's version and the node's architecture:
 
 ```sh
-v=0.8.0 arch=aarch64
+v=0.8.1 arch=aarch64
 base=https://github.com/lazypapibara/bitcoindtop/releases/download/v$v
 curl -LO "$base/bitcoindtop-$v-$arch-unknown-linux-musl.tar.gz" -LO "$base/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
@@ -72,7 +72,7 @@ To work on bitcoindtop, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Connecting to the node
 
-bitcoindtop finds the node as Bitcoin Core's own tools do: the data directory `~/.bitcoin` (or `--datadir`), its `bitcoin.conf` (or `--conf`) for the network chosen with `--network`, and the authentication cookie there. `--rpc-host`, `--rpc-port` and `--rpc-user` override what `bitcoin.conf` says; the password comes from `BITCOIN_RPC_PASSWORD` or `bitcoin.conf`, never from the command line, where other users could see it. The cookie is used only for a node on the same machine (or reached through an SSH tunnel on `127.0.0.1`); a node elsewhere needs `--rpc-user` and `BITCOIN_RPC_PASSWORD`. When a password is set and the node refuses it, bitcoindtop says so: the cookie, which has every right on the node, is never tried in its place. `localhost` always means this machine's loopback address, never a name looked up. An RPC host outside this machine and the local network is refused, since the credentials would travel unencrypted (addresses a provider shares among its customers, `100.64.0.0/10`, and IPv4 link-local ones, `169.254.0.0/16`, count as outside): use an SSH tunnel, or `--allow-remote-rpc` if you accept the risk.
+bitcoindtop finds the node as Bitcoin Core's own tools do: the data directory `~/.bitcoin` (or `--datadir`), its `bitcoin.conf` (or `--conf`) for the network chosen with `--network`, and the authentication cookie there. `--rpc-host`, `--rpc-port` and `--rpc-user` override what `bitcoin.conf` says; the password comes from `BITCOIN_RPC_PASSWORD` or `bitcoin.conf`, never from the command line, where other users could see it. The cookie is used only for a node on the same machine (or reached through an SSH tunnel on `127.0.0.1`); a node elsewhere needs `--rpc-user` and `BITCOIN_RPC_PASSWORD`. The two go together: one set without the other is an error, so the cookie never stands in for a user with fewer rights. When a password is set and the node refuses it, bitcoindtop says so: the cookie, which has every right on the node, is never tried in its place. `localhost` always means this machine's loopback address, never a name looked up. An RPC host outside this machine and the local network is refused, since the credentials would travel unencrypted (addresses a provider shares among its customers, `100.64.0.0/10`, and IPv4 link-local ones, `169.254.0.0/16`, count as outside): use an SSH tunnel, or `--allow-remote-rpc` if you accept the risk.
 
 bitcoindtop only ever reads: it refuses to send any method that isn't on its read-only list. On the node, you can give it a user that can call nothing else. Make a password hash with Bitcoin Core's `share/rpcauth/rpcauth.py bitcoindtop`, then add its `rpcauth=` line and these two to `bitcoin.conf`:
 
@@ -141,7 +141,7 @@ palette_query = false   # the same as --no-palette-query
 | `currency` | `"USD"`, `"EUR"`, `"GBP"`, `"CAD"`, `"CHF"`, `"AUD"` or `"JPY"` | `"USD"` |
 | `no_price` | `true` or `false` | `false` |
 
-Values are strings in quotes, whole numbers, or `true` and `false`; `#` starts a comment. Anything else, a key bitcoindtop doesn't know or a value an option wouldn't take is an error that names its line. Options on the command line, then environment variables such as `BITCOIN_RPC_USER`, take precedence over the file; `--no-config` skips it. The RPC password has no key: it comes from `BITCOIN_RPC_PASSWORD` or `bitcoin.conf`, and neither `--allow-remote-rpc` nor `--demo` can be set in the file. `--list-themes`, `--credits`, `--help`, `--version` and `--no-config` are actions, not settings, so they have no key either.
+Values are strings in quotes, whole numbers, or `true` and `false`; `#` starts a comment. Anything else, a key bitcoindtop doesn't know or a value an option wouldn't take is an error that names its line. Options on the command line, then environment variables such as `BITCOIN_RPC_USER`, take precedence over the file; `--no-config` skips it. The RPC password has no key: it comes from `bitcoin.conf`, with its `rpcuser`, or from `BITCOIN_RPC_PASSWORD`, which `rpc_user` needs; and neither `--allow-remote-rpc` nor `--demo` can be set in the file. `--list-themes`, `--credits`, `--help`, `--version` and `--no-config` are actions, not settings, so they have no key either.
 
 ## Colours over SSH and in tmux
 

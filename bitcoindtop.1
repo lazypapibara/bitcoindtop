@@ -1,4 +1,4 @@
-.Dd December 13, 2026
+.Dd December 14, 2026
 .Dt BITCOINDTOP 1
 .Os
 .Sh NAME
@@ -22,7 +22,8 @@ for the chosen network, and the authentication cookie there.
 The cookie is sent only to a node on this machine; a node elsewhere needs
 .Fl -rpc-user
 and
-.Ev BITCOIN_RPC_PASSWORD .
+.Ev BITCOIN_RPC_PASSWORD ,
+set together: one without the other is an error.
 When a password is set, the cookie is never tried in its place.
 .Pp
 The only outside request is the BTC price, taken from mempool.space's onion
@@ -73,7 +74,7 @@ count as outside.
 .It Fl -rpc-user Ar user
 The RPC user, with the password in
 .Ev BITCOIN_RPC_PASSWORD .
-Without it, the cookie is used, for a node on this machine only.
+Without either, the cookie is used, for a node on this machine only.
 .It Fl -color Ar depth
 Colours:
 .Cm auto

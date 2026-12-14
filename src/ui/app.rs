@@ -175,6 +175,17 @@ pub struct EventsView {
     pub raw: bool,
 }
 
+/// What a kept width belongs to: a screen, one of its panels, and the panel's form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WidthKey {
+    /// The screen, by name.
+    pub screen: &'static str,
+    /// The panel, by its place among the screen's panels.
+    pub panel: u8,
+    /// Whether the panel is in its full or wide form.
+    pub full: bool,
+}
+
 /// The state the screens are drawn from.
 #[derive(Debug, Default)]
 pub struct App {
@@ -230,9 +241,9 @@ pub struct App {
     /// Whether the Peers screen, as it was last drawn, had the selected peer's detail beside the
     /// table, where `Enter` has nothing to open.
     pub peers_beside: Cell<bool>,
-    /// The widest each panel has needed since the window last changed size, by name, so a
-    /// value that grows and shrinks by a character doesn't move the borders at every reading.
-    pub widths: RefCell<Vec<(String, u16)>>,
+    /// The widest each panel has needed since the window last changed size, so a value that
+    /// grows and shrinks by a character doesn't move the borders at every reading.
+    pub widths: RefCell<Vec<(WidthKey, u16)>>,
     /// The window's size when [`App::widths`] was last emptied.
     pub widths_size: Cell<(u16, u16)>,
     /// Whether the Events screen, as it was last drawn, had the detail beside the list, where
