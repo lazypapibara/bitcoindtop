@@ -331,13 +331,41 @@ pub struct Reader {
     /// Each process's ticks at the previous reading of the processes, by id and start, and the
     /// CPU's total ticks then.
     previous_processes: Option<(ProcessTicks, u64)>,
+    /// The mounted disks last read, and when; sent again until [`MOUNTS_EVERY`] has passed.
+    mounts: Option<(std::time::Instant, Vec<Mount>)>,
+    /// The processes last read, and when; sent again until [`PROCESSES_EVERY`] has passed.
+    processes: Option<(std::time::Instant, Vec<Process>)>,
+}
+
+/// How often the mounted disks are read for the Node screen: they rarely change, and a mount that
+/// no longer answers can hold up the reading.
+#[cfg(any(target_os = "linux", test))]
+const MOUNTS_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often the processes are read for the Node screen, however short the interval: a full scan
+/// of `/proc` opens a file for every process.
+#[cfg(any(target_os = "linux", test))]
+const PROCESSES_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether something last read at `last` is to be read again at `now`, every `every`: when never
+/// read, once `every` has passed, or when the clock seems to have gone back.
+#[cfg(any(target_os = "linux", test))]
+fn due(last: Option<std::time::Instant>, now: std::time::Instant, every: std::time::Duration) -> bool {
+    last.is_none_or(|last| now.checked_duration_since(last).is_none_or(|since| since >= every))
 }
 
 impl Reader {
     /// A reader reporting the disk of `datadir`, if given.
     pub fn new(datadir: Option<PathBuf>) -> Self {
         let block_stat = datadir.as_deref().and_then(block_stat);
-        Self { datadir, previous: None, block_stat, previous_io: None, previous_processes: None }
+        Self {
+            datadir,
+            previous: None,
+            block_stat,
+            previous_io: None,
+            previous_processes: None,
+            mounts: None,
+            processes: None,
+        }
     }
 
     /// Reads everything it can now, with the disks and processes if `details`; `None` off Linux.
@@ -358,10 +386,21 @@ impl Reader {
         let cores = ticks.as_ref().map_or(0, |t| t.cores.len());
         let memory = read("/proc/meminfo").as_deref().and_then(parse_meminfo);
         let (mounts, processes) = if details {
-            let total = ticks.as_ref().map(|t| t.total.busy.saturating_add(t.total.idle));
-            (Some(mounts()), Some(self.processes(total)))
+            let now = std::time::Instant::now();
+            if due(self.mounts.as_ref().map(|(at, _)| *at), now, MOUNTS_EVERY) {
+                self.mounts = Some((now, mounts()));
+            }
+            // Each process's CPU share runs from the scan before to this one, whatever readings
+            // came between.
+            if due(self.processes.as_ref().map(|(at, _)| *at), now, PROCESSES_EVERY) {
+                let total = ticks.as_ref().map(|t| t.total.busy.saturating_add(t.total.idle));
+                self.processes = Some((now, self.processes(total)));
+            }
+            (self.mounts.as_ref().map(|(_, m)| m.clone()), self.processes.as_ref().map(|(_, p)| p.clone()))
         } else {
             self.previous_processes = None;
+            self.mounts = None;
+            self.processes = None;
             (None, None)
         };
         if ticks.is_some() {
@@ -594,6 +633,30 @@ mod tests {
         assert_eq!(parse_number("1800000\n"), Some(1_800_000));
         assert_eq!(parse_number("-5000"), Some(-5000));
         assert_eq!(parse_number("hot"), None);
+    }
+
+    /// On the Node screen the processes are read at most every two seconds and the disks every
+    /// thirty, whatever the interval; again at once if the clock went back.
+    #[test]
+    fn read_again() {
+        let start = std::time::Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        assert!(due(None, start, PROCESSES_EVERY));
+        // At a 500 ms interval, the processes every fourth reading, the disks every sixtieth.
+        let readings: Vec<std::time::Instant> = (0..120).map(|i| at(500 * i)).collect();
+        for (every, reads) in [(PROCESSES_EVERY, 30), (MOUNTS_EVERY, 2)] {
+            let mut last = None;
+            let mut count = 0;
+            for &now in &readings {
+                if due(last, now, every) {
+                    last = Some(now);
+                    count += 1;
+                }
+            }
+            assert_eq!(count, reads, "{every:?}");
+        }
+        // A clock that went back reads again rather than waiting.
+        assert!(due(Some(at(5000)), at(1000), MOUNTS_EVERY));
     }
 
     /// The block devices' mounts, once each, without loop devices, bind mounts of a directory or
