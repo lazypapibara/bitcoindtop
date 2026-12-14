@@ -41,7 +41,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -1071,40 +1071,53 @@ pub fn spawn_system(
 /// wait between two fetches. Nothing runs when the route is off.
 ///
 /// The thread's SOCKS credentials are a [`crate::secret::Secret`], wiped when the thread ends: a
-/// thread still asleep when the process exits would never wipe them.
+/// thread still asleep when the process exits would never wipe them. `done` is closed once they
+/// are, or at once when nothing runs, so the UI can wait for that on closing.
 pub fn spawn_price(
     route: crate::price::Route,
     updates: SyncSender<Update>,
     stop: Receiver<()>,
-) -> io::Result<Option<JoinHandle<()>>> {
-    use crate::net::connector::Connector;
+    done: Sender<()>,
+) -> io::Result<()> {
     use crate::net::socks::Credentials;
     if matches!(route, crate::price::Route::Off(_)) {
-        return Ok(None);
+        return Ok(());
     }
     // One set of SOCKS credentials for the session, so Tor keeps one circuit for it.
     let credentials = Credentials::random()?;
     crate::log::crash::spawn("price", move || {
-        let connector = Connector::new(route.endpoints());
-        loop {
-            let result = crate::price::fetch(&connector, &route, &credentials).map_err(|error| {
-                let message = crate::log::chain(&error);
-                crate::warn!("price: {message}");
-                message
-            });
-            // Waits for room rather than dropping it: a price comes every five minutes, and the
-            // thread only sleeps meanwhile, so nothing piles up.
-            if updates.send(Update::Price(result)).is_err() {
-                return;
-            }
-            let random = crate::rand::u64().unwrap_or(0);
-            if let Err(RecvTimeoutError::Disconnected) | Ok(()) = stop.recv_timeout(crate::price::next_refresh(random))
-            {
-                return;
-            }
-        }
+        fetch_prices(&route, &credentials, &updates, &stop);
+        // Closed only once the credentials are wiped.
+        drop(credentials);
+        drop(done);
     })
-    .map(Some)
+    .map(drop)
+}
+
+/// The price thread's work: a fetch, then a wait, until the UI goes away or `stop` is closed.
+fn fetch_prices(
+    route: &crate::price::Route,
+    credentials: &crate::net::socks::Credentials,
+    updates: &SyncSender<Update>,
+    stop: &Receiver<()>,
+) {
+    let connector = crate::net::connector::Connector::new(route.endpoints());
+    loop {
+        let result = crate::price::fetch(&connector, route, credentials).map_err(|error| {
+            let message = crate::log::chain(&error);
+            crate::warn!("price: {message}");
+            message
+        });
+        // Waits for room rather than dropping it: a price comes every five minutes, and the
+        // thread only sleeps meanwhile, so nothing piles up.
+        if updates.send(Update::Price(result)).is_err() {
+            return;
+        }
+        let random = crate::rand::u64().unwrap_or(0);
+        if let Err(RecvTimeoutError::Disconnected) | Ok(()) = stop.recv_timeout(crate::price::next_refresh(random)) {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1203,14 +1216,18 @@ mod tests {
         };
         let (updates, received) = std::sync::mpsc::sync_channel(1);
         let (stop, stopped) = std::sync::mpsc::channel();
-        let thread = spawn_price(route, updates, stopped).unwrap().unwrap();
+        let (done, ended) = std::sync::mpsc::channel();
+        spawn_price(route, updates, stopped, done).unwrap();
         assert!(matches!(received.recv_timeout(Duration::from_secs(10)), Ok(Update::Price(Err(_)))));
+        assert_eq!(ended.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "still running");
         drop(stop);
-        let start = Instant::now();
-        while !thread.is_finished() {
-            assert!(start.elapsed() < Duration::from_secs(5), "the price thread didn't stop");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Err(RecvTimeoutError::Disconnected));
+        // Nothing runs when the route is off, and that is said at once.
+        let (updates, _received) = std::sync::mpsc::sync_channel(1);
+        let (_stop, stopped) = std::sync::mpsc::channel();
+        let (done, ended) = std::sync::mpsc::channel();
+        spawn_price(crate::price::Route::Off(crate::price::OffReason::Disabled), updates, stopped, done).unwrap();
+        assert_eq!(ended.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
     }
 
     /// A new tip whose block can't be read when it comes, or whose statistics are of another block,
