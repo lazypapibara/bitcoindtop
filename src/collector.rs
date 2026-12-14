@@ -238,6 +238,26 @@ enum Group {
     NodeLog,
 }
 
+impl Group {
+    /// What the group reads on `screen`, one bit for each kind of reading the screen decides, so
+    /// that a switch can tell what the new screen needs and the one left didn't read.
+    fn reads(self, screen: Screen) -> u8 {
+        match (self, screen) {
+            // Network info on every screen; the peer list where a screen shows it.
+            (Self::Peers, Screen::Overview | Screen::Peers | Screen::Events | Screen::Node) => 0b11,
+            (Self::Fast | Self::Peers | Self::NodeLog, _)
+            | (Self::Heavy, Screen::Overview | Screen::Mempool)
+            | (Self::Template, Screen::Mempool)
+            | (Self::Blocks, Screen::Overview)
+            | (Self::Addresses, Screen::Peers | Screen::Node)
+            | (Self::Node, Screen::Node) => 0b01,
+            // The Blocks screen wants every recent block, the overview a dozen.
+            (Self::Blocks, Screen::Blocks) => 0b11,
+            _ => 0,
+        }
+    }
+}
+
 /// The node's log as the collector reads it.
 #[derive(Debug)]
 struct LogReader {
@@ -266,6 +286,8 @@ pub struct Collector<R> {
     sync: SyncRate,
     /// When each group is due next: fast, peers, heavy, template, blocks, addresses, node, node log.
     due: [Duration; 8],
+    /// When each group last ran, in the same order.
+    ran: [Option<Duration>; 8],
     /// The screen shown.
     screen: Screen,
     /// The tip whose per-block values have been read.
@@ -304,6 +326,7 @@ impl<R: Rpc> Collector<R> {
             traffic: TrafficRate::default(),
             sync: SyncRate::default(),
             due: [Duration::ZERO; 8],
+            ran: [None; 8],
             screen: Screen::default(),
             tip: None,
             tip_block: None,
@@ -377,12 +400,36 @@ impl<R: Rpc> Collector<R> {
         &self.overview
     }
 
-    /// Shows `screen` from `now`: what it needs is read at the next step.
+    /// Shows `screen` from `now`. A group that reads something there the screen left didn't is
+    /// read at the next step; one that reads the same, at once only if that is now older than its
+    /// period on the new screen. So moving from screen to screen doesn't read everything each time.
     pub fn show(&mut self, screen: Screen, now: Duration) {
-        if screen != self.screen {
-            self.screen = screen;
-            self.due = [now; 8];
+        if screen == self.screen {
+            return;
         }
+        let left = std::mem::replace(&mut self.screen, screen);
+        for (i, group, every) in self.groups() {
+            let (Some(due), Some(&ran)) = (self.due.get_mut(i), self.ran.get(i)) else { continue };
+            if group.reads(screen) & !group.reads(left) != 0 {
+                *due = now;
+            } else if let Some(ran) = ran {
+                *due = (*due).min(ran.saturating_add(every));
+            }
+        }
+    }
+
+    /// The groups with their place in [`Self::due`] and their period on the screen shown.
+    fn groups(&self) -> [(usize, Group, Duration); 8] {
+        [
+            (0, Group::Fast, self.interval),
+            (1, Group::Peers, self.interval * 2),
+            (2, Group::Heavy, if self.screen == Screen::Mempool { HEAVY } else { HEAVY_OVERVIEW }.max(self.interval)),
+            (3, Group::Template, TEMPLATE.max(self.interval)),
+            (4, Group::Blocks, self.interval),
+            (5, Group::Addresses, ADDRESSES.max(self.interval)),
+            (6, Group::Node, NODE.max(self.interval)),
+            (7, Group::NodeLog, NODE_LOG.max(self.interval)),
+        ]
     }
 
     /// When the next group is due; the node log's only when it is read, so an idle collector
@@ -396,17 +443,7 @@ impl<R: Rpc> Collector<R> {
     /// whether anything was read, so an idle group doesn't send the UI a copy of what it has.
     pub fn step(&mut self, now: Duration, unix: u64) -> bool {
         let mut read = false;
-        let groups = [
-            (0, Group::Fast, self.interval),
-            (1, Group::Peers, self.interval * 2),
-            (2, Group::Heavy, if self.screen == Screen::Mempool { HEAVY } else { HEAVY_OVERVIEW }.max(self.interval)),
-            (3, Group::Template, TEMPLATE.max(self.interval)),
-            (4, Group::Blocks, self.interval),
-            (5, Group::Addresses, ADDRESSES.max(self.interval)),
-            (6, Group::Node, NODE.max(self.interval)),
-            (7, Group::NodeLog, NODE_LOG.max(self.interval)),
-        ];
-        for (i, group, every) in groups {
+        for (i, group, every) in self.groups() {
             let Some(due) = self.due.get(i).copied() else { continue };
             if due > now || (group == Group::NodeLog && self.log.is_none()) {
                 continue;
@@ -431,6 +468,9 @@ impl<R: Rpc> Collector<R> {
                 // On the next whole multiple of its period on the session clock: the rhythm doesn't
                 // drift, and groups at the same period read together with the host's reader.
                 *slot = crate::time::next_tick(now, every);
+            }
+            if let Some(ran) = self.ran.get_mut(i) {
+                *ran = Some(now);
             }
         }
         read
@@ -1273,7 +1313,7 @@ mod tests {
             assert_eq!(calls.get("getnetworkinfo"), Some(&15));
         }
         collector.show(Screen::Peers, Duration::from_millis(60_500));
-        assert_eq!(collector.next_due(), Duration::from_millis(60_500));
+        assert!(collector.next_due() <= Duration::from_millis(60_500));
         collector.step(Duration::from_millis(60_500), clock.load(Ordering::SeqCst));
         assert_eq!(calls.lock().unwrap().get("getpeerinfo"), Some(&1));
         assert_eq!(collector.overview().histories.peers.len(), 16);
@@ -1338,6 +1378,37 @@ mod tests {
         run(&mut collector, &clock, 150, 120);
         let calls = calls.lock().unwrap();
         assert_eq!((calls.get("getaddrmaninfo"), calls.get("listbanned")), (Some(&3), Some(&3)));
+    }
+
+    /// A new screen reads at once only what it needs and the screen left didn't read, or read
+    /// less often: moving through the screens doesn't read everything on every key.
+    #[test]
+    fn screen_switch_reads_what_is_new() {
+        let (mut collector, clock, calls) = collector();
+        run(&mut collector, &clock, 0, 11);
+        let count = |name: &str| calls.lock().unwrap().get(name).copied().unwrap_or(0);
+        let at = Duration::from_secs(11);
+        let unix = clock.load(Ordering::SeqCst);
+        let (chain, network, list) = (count("getblockchaininfo"), count("getnetworkinfo"), count("getpeerinfo"));
+        let diagram = count("getmempoolfeeratediagram");
+        assert_eq!(diagram, 1, "read at the start, every 30 s on the overview");
+        // The Peers screen adds the address manager; the peer list it shares was read at 8 s.
+        collector.show(Screen::Peers, at);
+        collector.step(at, unix);
+        assert_eq!(count("getaddrmaninfo"), 1);
+        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network, list));
+        // The Mempool screen adds the template, and reads the fee diagram every 5 s.
+        collector.show(Screen::Mempool, at);
+        collector.step(at, unix);
+        assert_eq!((count("getblocktemplate"), count("getmempoolfeeratediagram")), (1, diagram + 1));
+        // Back on the overview: the peer list again, which the Mempool screen didn't read, with the
+        // network info read in the same group.
+        collector.show(Screen::Overview, at);
+        collector.step(at, unix);
+        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network + 1, list + 1));
+        // The chain, read on every screen, kept its rhythm throughout.
+        assert_eq!(count("getblockchaininfo"), chain);
+        assert_eq!(count("getblocktemplate"), 1);
     }
 
     /// The interval can be changed, within its bounds; the next reads fall on the new interval's
