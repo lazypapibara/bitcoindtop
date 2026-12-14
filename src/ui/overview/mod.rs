@@ -572,7 +572,7 @@ fn core(ctx: &Ctx<'_>, wide: bool, syncing: bool) -> Vec<Line<'static>> {
 
 /// The download and upload rates as one line.
 fn rates_line(ctx: &Ctx<'_>, gap: &str) -> Vec<Span<'static>> {
-    let traffic = ctx.app.overview.as_ref().and_then(|o| o.traffic).and_then(|t| t.rates);
+    let traffic = ctx.app.histories.rates();
     let (down, up) = traffic.map_or(("–".to_owned(), "–".to_owned()), |(d, u)| (format::rate(d), format::rate(u)));
     vec![
         Span::styled("↓ ", fg(ctx.theme.download)),
@@ -764,7 +764,7 @@ fn mempool_lines(ctx: &Ctx<'_>, inner: usize, rows: usize, wide: bool) -> Vec<Li
                 lines.extend(rest);
             }
         }
-        if let Some(history) = ctx.app.overview.as_ref().map(|o| &o.histories.mempool_txs)
+        if let Some(history) = ctx.app.overview.as_ref().map(|_| &ctx.app.histories.mempool_txs)
             && rows >= lines.len() + 4
         {
             lines.extend(mempool_graph(ctx, history, inner, rows - lines.len()));
@@ -811,8 +811,9 @@ fn last_block_age(ctx: &Ctx<'_>, seconds: f64) -> String {
 fn traffic_history(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     let overview = ctx.app.overview.as_deref();
     let width = usize::from(area.width.saturating_sub(2));
-    let series = overview
-        .map(|o| (points(ctx, &o.histories.download, 1, width * 2), points(ctx, &o.histories.upload, 1, width * 2)));
+    let series = overview.map(|_| {
+        (points(ctx, &ctx.app.histories.download, 1, width * 2), points(ctx, &ctx.app.histories.upload, 1, width * 2))
+    });
     let peaks = series.as_ref().map(|(down, up)| (peak(down), peak(up)));
     let peak_text = peaks.map(|(d, u)| format!("peak ↓ {} ↑ {}", format::rate(d), format::rate(u))).unwrap_or_default();
     // The peaks in the border where they fit beside the title.
@@ -907,15 +908,15 @@ fn download(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     }
     lines.push(kv(ctx, "Block date", label, vec![v(time::date(chain.time)), l(ctx, " UTC")]));
     lines.push(kv(ctx, "On disk", label, vec![v(format::bytes(chain.size_on_disk as f64, 0))]));
-    if let Some(o) = overview {
+    if overview.is_some() {
         let room = inner.saturating_sub(label + 16).min(40);
-        let download = points(ctx, &o.histories.download, 1, room * 2);
+        let download = points(ctx, &ctx.app.histories.download, 1, room * 2);
         let history = NODE_TRAFFIC.fractions(&download, peak(&download), 1);
         let mut spans = widgets::trail(&history, room, &ctx.theme.download_graph, ctx.symbols);
         spans.extend([
             v("  "),
             Span::styled("↓ ", fg(ctx.theme.download)),
-            v(o.histories.download.last().map_or("–".to_owned(), format::rate)),
+            v(ctx.app.histories.download.last().map_or("–".to_owned(), format::rate)),
         ]);
         lines.push(kv(ctx, "Download", label, spans));
     }

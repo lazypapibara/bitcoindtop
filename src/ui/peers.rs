@@ -539,7 +539,7 @@ fn cell(ctx: &Ctx<'_>, col: Col, peer: &PeerInfo, width: usize) -> Vec<Span<'sta
 /// minutes at the default interval, as [`SPARK`]
 /// cells on the peers' common scale, so rows compare; the newest on the right.
 fn sparkline(ctx: &Ctx<'_>, id: u64) -> Vec<Span<'static>> {
-    let Some(traffic) = list(ctx).and_then(|list| list.traffic(id)) else { return Vec::new() };
+    let Some(traffic) = ctx.app.histories.traffic(id) else { return Vec::new() };
     // Two points a cell, as the trail draws them, a point for each reading: the peers are read
     // every two intervals, so the graph moves on at each read.
     let every = 2;
@@ -1052,7 +1052,7 @@ fn traffic(ctx: &Ctx<'_>, peer: &PeerInfo, width: usize, rows: usize) -> Vec<Lin
     let message_rows = if messages.is_empty() { 0 } else { messages.len() + 2 };
     let (graph_rows, show_messages) =
         if left >= message_rows + 4 { (left - message_rows, message_rows > 0) } else { (left, false) };
-    if let Some(history) = list(ctx).and_then(|list| list.traffic(peer.id)) {
+    if let Some(history) = ctx.app.histories.traffic(peer.id) {
         let down = points(ctx, history.received(), 2, width * 2);
         let up = points(ctx, history.sent(), 2, width * 2);
         let top = peak(&down).max(peak(&up));

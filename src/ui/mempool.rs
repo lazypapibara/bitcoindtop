@@ -311,12 +311,12 @@ type Trend<'a> = (&'static str, &'a History, fn(f64) -> String);
 /// The session's history of the mempool's transactions, size and minimum fee as
 /// graphs: side by side where each gets [`TREND_SIDE_BY_SIDE`] columns, stacked otherwise.
 fn trends(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
-    let Some(o) = ctx.app.overview.as_deref() else {
+    if ctx.app.overview.is_none() {
         let block = widgets::panel("Session trends", ctx.theme.accent.mempool, &ctx.styles, ctx.symbols);
         put(frame, area, block, waiting(ctx, "the node"));
         return;
-    };
-    let samples = points(ctx, &o.histories.mempool_txs, 1, SAMPLES).len();
+    }
+    let samples = points(ctx, &ctx.app.histories.mempool_txs, 1, SAMPLES).len();
     let covered =
         format!("last {}", format::duration(ctx.app.interval.as_secs_f64() * samples.saturating_sub(1) as f64));
     let block = widgets::panel_with_hints(
@@ -329,9 +329,9 @@ fn trends(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let series: [Trend<'_>; 3] = [
-        ("Transactions", &o.histories.mempool_txs, |x| format::count(whole(x))),
-        ("Size (MvB)", &o.histories.mempool_vbytes, |x| format!("{:.1}", x / 1e6)),
-        ("Min fee (sat/vB)", &o.histories.min_fee, |x| format!("{x:.2}")),
+        ("Transactions", &ctx.app.histories.mempool_txs, |x| format::count(whole(x))),
+        ("Size (MvB)", &ctx.app.histories.mempool_vbytes, |x| format!("{:.1}", x / 1e6)),
+        ("Min fee (sat/vB)", &ctx.app.histories.min_fee, |x| format!("{x:.2}")),
     ];
     let cells = if inner.width >= TREND_SIDE_BY_SIDE * 3 + 6 {
         Layout::horizontal([Constraint::Ratio(1, 3); 3]).spacing(3).split(inner)

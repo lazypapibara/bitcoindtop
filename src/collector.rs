@@ -50,12 +50,11 @@ use crate::model::blocks;
 use crate::model::chain::{self, Epoch};
 use crate::model::events::{self, Events, Kind, Moved, Watch};
 use crate::model::fees;
-use crate::model::history::History;
 use crate::model::miner;
 use crate::model::node::{self, Details, Latency, PrivateBroadcast};
 use crate::model::peers::{self, PeerList, PeerSummary};
 use crate::model::projected;
-use crate::model::rates::{SyncRate, TrafficRate};
+use crate::model::rates::SyncRate;
 use crate::rpc::types::{
     BlockStats, BlockchainInfo, EstimateSmartFee, FeeRatePoint, GetAddrmanInfo, GetBlock, GetBlockHash, GetBlockHeader,
     GetBlockStats, GetBlockTemplate, GetBlockchainInfo, GetChainTips, GetIndexInfo, GetMempoolFeeRateDiagram,
@@ -122,25 +121,19 @@ pub struct Traffic {
     pub received: u64,
     /// Bytes sent since the node started.
     pub sent: u64,
-    /// Bytes per second received and sent, once two readings are apart.
-    pub rates: Option<(f64, f64)>,
 }
 
-/// The session histories the graphs draw, one sample per fast read.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Histories {
-    /// Bytes per second received.
-    pub download: History,
-    /// Bytes per second sent.
-    pub upload: History,
-    /// Transactions in the mempool.
-    pub mempool_txs: History,
-    /// Connected peers.
-    pub peers: History,
-    /// The mempool's virtual size, bytes.
-    pub mempool_vbytes: History,
-    /// The mempool's minimum fee, sat/vB.
-    pub min_fee: History,
+/// When the values the history graphs follow were last read, seconds on the session clock. Every
+/// update carries the latest values, whichever read sent it; the UI adds a point to a graph only
+/// for a reading newer than the last it took.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReadAt {
+    /// `getmempoolinfo`.
+    pub mempool: Option<f64>,
+    /// `getnettotals`.
+    pub totals: Option<f64>,
+    /// `getnetworkinfo`.
+    pub network: Option<f64>,
 }
 
 /// Everything the overview shows from the node, as last read.
@@ -154,7 +147,7 @@ pub struct Overview {
     pub network: Option<NetworkInfo>,
     /// The peers, summarised.
     pub peers: Option<PeerSummary>,
-    /// The peers one by one, with their traffic, the address manager and the bans. Shared,
+    /// The peers one by one, the address manager and the bans. Shared,
     /// since every update carries it.
     pub peer_list: Arc<PeerList>,
     /// What happened, found by comparing reads and in the node's log, oldest first. Shared,
@@ -187,8 +180,8 @@ pub struct Overview {
     pub epoch: Option<Epoch>,
     /// During the initial download: blocks per second and the seconds left, once measured.
     pub sync: Option<(f64, Option<f64>)>,
-    /// The histories.
-    pub histories: Histories,
+    /// When the mempool, the traffic totals and the network info were last read.
+    pub read_at: ReadAt,
     /// The next block as `getblocktemplate` proposes it, while the Mempool screen is open.
     pub template: Option<fees::BlockProjection>,
     /// When the fast group last succeeded, seconds since 1970.
@@ -280,8 +273,6 @@ pub struct Collector<R> {
     rpc: R,
     /// What has been read.
     overview: Overview,
-    /// Turns traffic counters into rates.
-    traffic: TrafficRate,
     /// Turns heights and progress into a sync speed.
     sync: SyncRate,
     /// When each group is due next: fast, peers, heavy, template, blocks, addresses, node, node log.
@@ -325,7 +316,6 @@ impl<R: Rpc> Collector<R> {
         Self {
             rpc,
             overview: Overview::default(),
-            traffic: TrafficRate::default(),
             sync: SyncRate::default(),
             due: [Duration::ZERO; 8],
             last: [None; 8],
@@ -512,23 +502,15 @@ impl<R: Rpc> Collector<R> {
             Ok(mempool) => {
                 let found = self.watch.mempool(&mempool);
                 self.record(unix, found);
-                let at = now.as_secs_f64();
-                self.overview.histories.mempool_txs.push(at, mempool.size as f64);
-                self.overview.histories.mempool_vbytes.push(at, mempool.bytes as f64);
-                self.overview.histories.min_fee.push(at, mempool.mempoolminfee * 1e5);
+                self.overview.read_at.mempool = Some(now.as_secs_f64());
                 self.overview.mempool = Some(mempool);
             }
             Err(error) => self.failed("getmempoolinfo", &error),
         }
         match self.rpc.request(&GetNetTotals) {
             Ok(totals) => {
-                self.traffic.add(now.as_secs_f64(), totals.totalbytesrecv, totals.totalbytessent);
-                let rates = self.traffic.rates();
-                let (down, up) = rates.unwrap_or((0.0, 0.0));
-                self.overview.histories.download.push(now.as_secs_f64(), down);
-                self.overview.histories.upload.push(now.as_secs_f64(), up);
-                self.overview.traffic =
-                    Some(Traffic { received: totals.totalbytesrecv, sent: totals.totalbytessent, rates });
+                self.overview.read_at.totals = Some(now.as_secs_f64());
+                self.overview.traffic = Some(Traffic { received: totals.totalbytesrecv, sent: totals.totalbytessent });
             }
             Err(error) => self.failed("getnettotals", &error),
         }
@@ -678,7 +660,7 @@ impl<R: Rpc> Collector<R> {
                 self.mask_warnings(&mut network.warnings);
                 let found = self.watch.network(&network);
                 self.record(unix, found);
-                self.overview.histories.peers.push(now.as_secs_f64(), f64::from(network.connections));
+                self.overview.read_at.network = Some(now.as_secs_f64());
                 self.overview.network = Some(network);
             }
             Err(error) => self.failed("getnetworkinfo", &error),
@@ -1366,8 +1348,10 @@ mod tests {
         collector.show(Screen::Peers, Duration::from_millis(60_500));
         assert!(collector.next_due() <= Duration::from_millis(60_500));
         collector.step(Duration::from_millis(60_500), clock.load(Ordering::SeqCst));
-        assert_eq!(calls.lock().unwrap().get("getpeerinfo"), Some(&1));
-        assert_eq!(collector.overview().histories.peers.len(), 16);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.get("getpeerinfo"), Some(&1));
+        assert_eq!(calls.get("getnetworkinfo"), Some(&16));
+        assert_eq!(collector.overview().read_at.network, Some(60.5));
     }
 
     /// The Node screen reads its calls on opening and every 30 s, and nothing else does; a node
@@ -1412,11 +1396,7 @@ mod tests {
         let list = Arc::clone(&collector.overview().peer_list);
         assert!(list.addrman.as_ref().is_some_and(|counts| counts.contains_key("all_networks")));
         assert_eq!(list.banned.map(|b| b.count), Some(1));
-        let first = list.peers().first().unwrap().id;
-        assert!(
-            list.traffic(first)
-                .is_some_and(|t| t.len() > 30 && t.received().series(1.0, 1000, 0.0).iter().all(|&r| r > 0.0))
-        );
+        assert!(list.read_at().is_some_and(|at| at >= 148.0));
         // The simulated feeler connected and left at least once in two and a half minutes.
         let feeler =
             |connected: bool| {
@@ -1700,15 +1680,18 @@ mod tests {
         assert!(!deliver(&updates, Update::Price(Err(String::new()))));
     }
 
-    /// Traffic rates and histories build up second by second.
+    /// The values the histories follow come with when they were read: the mempool and the traffic
+    /// totals at every fast read, the network info at every peers read.
     #[test]
-    fn histories() {
+    fn read_times() {
         let (mut collector, clock, _) = collector();
-        run(&mut collector, &clock, 0, 20);
+        run(&mut collector, &clock, 0, 1);
+        let read_at = collector.overview().read_at;
+        assert_eq!((read_at.mempool, read_at.totals, read_at.network), (Some(0.0), Some(0.0), Some(0.0)));
+        run(&mut collector, &clock, 1, 19);
         let overview = collector.overview();
-        assert_eq!(overview.histories.download.len(), 10);
-        assert_eq!(overview.histories.mempool_txs.len(), 10);
-        assert!(overview.traffic.is_some_and(|t| t.rates.is_some()));
+        assert_eq!((overview.read_at.mempool, overview.read_at.totals), (Some(18.0), Some(18.0)));
+        assert!(overview.read_at.network.is_some_and(|at| at > 0.0) && overview.traffic.is_some());
     }
 
     /// New blocks are events with their miner and fees, the first read finds none, and the Events

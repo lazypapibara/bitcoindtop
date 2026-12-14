@@ -234,6 +234,8 @@ pub struct App {
     pub overview: Option<Box<Overview>>,
     /// The last reading of the host.
     pub system: Option<Box<Sample>>,
+    /// The node's histories and each peer's traffic, built from the readings as they arrive.
+    pub histories: super::histories::Histories,
     /// CPU usage, one sample per reading of the host.
     pub cpu: History,
     /// Bytes per second read from the data directory's disk, one sample per reading of the host.
@@ -277,7 +279,10 @@ impl App {
     /// Takes in what a background thread read.
     pub fn apply(&mut self, update: Update) {
         match update {
-            Update::Overview(overview) => self.overview = Some(overview),
+            Update::Overview(overview) => {
+                self.histories.take(&overview);
+                self.overview = Some(overview);
+            }
             Update::System(sample) => {
                 if let Some((total, _)) = &sample.cpu {
                     self.cpu.push(sample.at, *total);
