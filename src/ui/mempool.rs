@@ -534,21 +534,20 @@ fn template(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
 /// bytes, coloured by the fee rate of the transaction at its middle; cells past the template's end
 /// are left empty.
 fn grid(ctx: &Ctx<'_>, t: &BlockProjection, width: usize, rows: usize) -> Vec<Line<'static>> {
-    let mut sorted: Vec<(f64, u64)> = t.transactions.iter().map(|tx| (tx.fee_rate, tx.vbytes)).collect();
-    sorted.sort_by(|a, b| b.0.total_cmp(&a.0));
     let cells = width * rows;
     let per_cell = BLOCK_CAPACITY_VBYTES.max(t.vbytes) as f64 / cells.max(1) as f64;
-    let mut txs = sorted.iter();
+    // Highest rate first, as the projection keeps them.
+    let mut txs = t.transactions.iter().map(|tx| (tx.fee_rate, tx.vbytes));
     let mut current = txs.next();
-    let mut end = current.map_or(0.0, |&(_, vbytes)| vbytes as f64);
+    let mut end = current.map_or(0.0, |(_, vbytes)| vbytes as f64);
     let mut colors = Vec::with_capacity(cells);
     for cell in 0..cells {
         let middle = (cell as f64 + 0.5) * per_cell;
         while current.is_some() && middle >= end {
             current = txs.next();
-            end += current.map_or(0.0, |&(_, vbytes)| vbytes as f64);
+            end += current.map_or(0.0, |(_, vbytes)| vbytes as f64);
         }
-        colors.push(current.map(|&(fee_rate, _)| ctx.theme.fee_rate(fee_rate)));
+        colors.push(current.map(|(fee_rate, _)| ctx.theme.fee_rate(fee_rate)));
     }
     colors
         .chunks(width.max(1))

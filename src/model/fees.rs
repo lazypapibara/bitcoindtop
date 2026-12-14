@@ -87,7 +87,8 @@ pub struct ProjectedTx {
 /// The next block as far as it can be known.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BlockProjection {
-    /// Its transactions, real or stand-ins.
+    /// Its transactions, real or stand-ins, highest fee rate first, as the Mempool screen fills its
+    /// grid; ordered once here rather than at every frame.
     pub transactions: Vec<ProjectedTx>,
     /// Its total size.
     pub vbytes: u64,
@@ -104,11 +105,14 @@ pub fn project_from_template(template: &BlockTemplate) -> BlockProjection {
         projection.vbytes = projection.vbytes.saturating_add(vbytes);
         projection.buckets.add(tx.fee, vbytes);
     }
+    // Stable: transactions at the same rate keep the template's order.
+    projection.transactions.sort_by(|a, b| b.fee_rate.total_cmp(&a.fee_rate));
     projection
 }
 
 /// The next block estimated from the mempool's bands alone, filled from the highest band down, when
-/// no template is available (initial download, no peers). Drawn with stand-in transactions.
+/// no template is available (initial download, no peers). Drawn with stand-in transactions, which
+/// come highest rate first as the bands are taken.
 pub fn project_from_buckets(buckets: &FeeBuckets, capacity: u64) -> BlockProjection {
     let mut projection = BlockProjection::default();
     for (index, &vbytes) in buckets.0.iter().enumerate().rev() {
@@ -213,6 +217,16 @@ mod tests {
         let projection = project_from_template(&template);
         assert_eq!((projection.transactions.len(), projection.vbytes), (1, 250));
         assert!((projection.transactions[0].fee_rate - 5.0).abs() < f64::EPSILON);
+        // Several, in the template's order: highest rate first, equal rates as they came.
+        let tx = |fee: u64, weight: u64| json!({"txid": "a".repeat(64), "fee": fee, "weight": weight, "depends": []});
+        let template: BlockTemplate =
+            serde_json::from_value(json!({"height": 1, "previousblockhash": "0".repeat(64), "curtime": 1,
+            "bits": "b", "coinbasevalue": 1, "weightlimit": 4_000_000,
+            "transactions": [tx(400, 400), tx(2000, 400), tx(800, 800), tx(4000, 800), tx(400, 400)]}))
+            .unwrap();
+        let sizes: Vec<(f64, u64)> =
+            project_from_template(&template).transactions.iter().map(|t| (t.fee_rate, t.vbytes)).collect();
+        assert_eq!(sizes, [(20.0, 100), (20.0, 200), (4.0, 100), (4.0, 200), (4.0, 100)]);
     }
 
     /// Stand-in transactions, and the capacity (`test_bucket_projection_draws_whole_synthetic_transactions`,
@@ -231,5 +245,6 @@ mod tests {
         let projection = project_from_buckets(&buckets, 1000);
         assert_eq!((projection.buckets.0[4], projection.buckets.0[1]), (800, 200));
         assert_eq!(projection.vbytes, 1000);
+        assert!(projection.transactions.is_sorted_by(|a, b| a.fee_rate >= b.fee_rate));
     }
 }
