@@ -140,7 +140,9 @@ pub fn is_local(ip: IpAddr) -> bool {
                 ip.is_loopback()
                     // Unique local, fc00::/7.
                     || first & 0xfe00 == 0xfc00
-                    // Link-local, fe80::/10.
+                    // Link-local, fe80::/10, kept though IPv4's 169.254.0.0/16 isn't: the cloud
+                    // metadata services that answer there have no address in it, and a host on
+                    // the local network may have no other.
                     || first & 0xffc0 == 0xfe80
             }
         },
