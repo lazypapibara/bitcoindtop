@@ -67,10 +67,12 @@ impl Tail {
             (Some(_), Err(_)) => false,
             (None, _) => true,
         };
+        let mut budget = NODE_LOG_READ_BYTES;
         if rotated {
-            // What the old file got before it was moved, then the new one from its start.
+            // What the old file got before it was moved, then the new one from its start, with
+            // what the old one left of this poll's bytes.
             if self.file.is_some() {
-                self.read(&mut lines)?;
+                budget = budget.saturating_sub(self.read(&mut lines, budget)?);
                 if self.unread()? {
                     return Ok(lines);
                 }
@@ -81,7 +83,7 @@ impl Tail {
                 return if lines.is_empty() { Err(error) } else { Ok(lines) };
             }
         }
-        self.read(&mut lines)?;
+        self.read(&mut lines, budget)?;
         Ok(lines)
     }
 
@@ -107,9 +109,10 @@ impl Tail {
         Ok(file.metadata()?.len() > self.position)
     }
 
-    /// Reads what the open file has past the position into `lines`.
-    fn read(&mut self, lines: &mut Vec<String>) -> io::Result<()> {
-        let Some((file, _)) = &mut self.file else { return Ok(()) };
+    /// Reads what the open file has past the position into `lines`, at most `budget` bytes; returns
+    /// how many it read.
+    fn read(&mut self, lines: &mut Vec<String>, budget: u64) -> io::Result<u64> {
+        let Some((file, _)) = &mut self.file else { return Ok(0) };
         let length = file.metadata()?.len();
         if length < self.position {
             // Truncated in place (copytruncate): read again from the start.
@@ -119,13 +122,14 @@ impl Tail {
             self.cut = false;
         }
         file.seek(SeekFrom::Start(self.position))?;
-        let chunk = crate::io::read_limited(file.take(NODE_LOG_READ_BYTES), NODE_LOG_READ_BYTES)
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        self.position = self.position.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        let chunk =
+            crate::io::read_limited(file.take(budget), budget).map_err(|error| io::Error::other(error.to_string()))?;
+        let read = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        self.position = self.position.saturating_add(read);
         for byte in chunk {
             self.byte(byte, lines);
         }
-        Ok(())
+        Ok(read)
     }
 
     /// Takes one byte of the file.
@@ -715,6 +719,36 @@ mod tests {
         let mut new = std::fs::OpenOptions::new().write(true).truncate(true).open(&path).unwrap();
         writeln!(new, "after").unwrap();
         assert_eq!(tail.poll().unwrap(), ["after"]);
+    }
+
+    /// The poll that finishes a rotated file reads the new one only with the bytes left of its
+    /// limit: no poll reads more than that, across the two files.
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test writes the log it reads")]
+    fn rotation_keeps_the_poll_limit() {
+        let dir = TempDir::new("nodelog-rotation-limit");
+        let path = dir.path().join("debug.log");
+        std::fs::write(&path, "start\n").unwrap();
+        let mut tail = Tail::new(path.clone());
+        assert_eq!(tail.poll().unwrap(), ["start"]);
+        let line = format!("{}\n", "o".repeat(999));
+        let old_lines = usize::try_from(NODE_LOG_READ_BYTES * 3 / 2 / 1000).unwrap();
+        let mut old = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        io::Write::write_all(&mut old, line.repeat(old_lines).as_bytes()).unwrap();
+        std::fs::rename(&path, path.with_extension("1")).unwrap();
+        let new_lines = usize::try_from(NODE_LOG_READ_BYTES / 1000).unwrap();
+        std::fs::write(&path, line.replace('o', "n").repeat(new_lines)).unwrap();
+        // Lines of 1000 bytes: a poll within the limit gives at most this many.
+        let most = usize::try_from(NODE_LOG_READ_BYTES / 1000 + 1).unwrap();
+        let mut read = Vec::new();
+        for _ in 0..4 {
+            let lines = tail.poll().unwrap();
+            assert!(lines.len() <= most, "{} lines in one poll", lines.len());
+            read.extend(lines);
+        }
+        assert_eq!(read.len(), old_lines + new_lines);
+        assert!(read.iter().take(old_lines).all(|l| l.starts_with('o')));
+        assert!(read.iter().skip(old_lines).all(|l| l.starts_with('n')));
     }
 
     /// At the start only the end of a long file is read, from a whole line; a poll reads a bounded
