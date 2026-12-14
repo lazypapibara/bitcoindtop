@@ -100,7 +100,7 @@ impl LogFile {
         if !self.rotation_failed
             && self.size > 0
             && self.size.saturating_add(length) > self.max_bytes
-            && let Err(error) = self.rotate()
+            && let Err(error) = self.rotate(length)
         {
             self.rotation_failed = true;
             rotation_error = Some(error);
@@ -117,12 +117,17 @@ impl LogFile {
     /// check and renames can't fall between these and move a backup over another. The lock is
     /// never waited for, since this also runs from the panic hook: while another holds it, the file
     /// is appended to as it is, or followed to where that one moved it, and rotation is tried again
-    /// at the next record.
-    fn rotate(&mut self) -> io::Result<()> {
+    /// at the next record. A rotation holds the lock for an instant, so one still held when the
+    /// next record, `length` bytes, would take the file past twice its limit isn't a rotation: in a
+    /// shared directory anyone can hold it. Then the file is rotated without it, as it would be with
+    /// no lock at all.
+    fn rotate(&mut self, length: u64) -> io::Result<()> {
         let _lock = match lock_dir(&self.path) {
             DirLock::Held(lock) => Some(lock),
-            DirLock::Busy => return if self.moved() { self.reopen() } else { Ok(()) },
-            DirLock::Unsupported => None,
+            DirLock::Busy if self.size.saturating_add(length) <= self.max_bytes.saturating_mul(2) => {
+                return if self.moved() { self.reopen() } else { Ok(()) };
+            }
+            DirLock::Busy | DirLock::Unsupported => None,
         };
         if self.moved() {
             return self.reopen();
@@ -535,6 +540,21 @@ mod tests {
         assert!(file.write_record("record 3\n").unwrap().is_none());
         assert_eq!(text(&path), "record 3\n");
         assert_eq!(text(&file.backup(1)), "record 0\nrecord 1\nrecord 2\n");
+    }
+
+    /// A lock held for good, as anyone can in a shared directory, doesn't let the file grow: once a
+    /// record would take it past twice its limit, it is rotated without the lock.
+    #[test]
+    fn a_lock_held_for_good_still_bounds_the_file() {
+        let dir = TempDir::new("rotate-held");
+        let path = dir.path().join("x.log");
+        let mut file = LogFile::open_as(&path, None, me(), 25, 3).unwrap();
+        let DirLock::Held(_other) = lock_dir(&path) else { panic!("the directory can't be locked") };
+        for i in 0..200 {
+            assert!(file.write_record(&format!("record {i:02}\n")).unwrap().is_none());
+            assert!(fs::metadata(&path).unwrap().len() <= 50);
+        }
+        assert!(file.backup(3).exists());
     }
 
     /// Rotation keeps the newest records in the file and at most the set number of backups.
