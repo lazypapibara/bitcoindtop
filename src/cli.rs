@@ -252,11 +252,11 @@ where
             }
             Long("rpc-user") => {
                 let value = text_value(&mut parser)?;
-                if value.is_empty() || value.contains(':') || value.chars().any(char::is_control) {
+                if !node::settings::is_valid_rpc_user(&value) {
                     return Err(CliError::InvalidValue {
                         option: "--rpc-user",
                         value,
-                        expected: "a user name without ':'",
+                        expected: node::settings::RPC_USER_EXPECTED,
                     });
                 }
                 options.rpc.user = Some(value);
@@ -397,7 +397,7 @@ Options:
                           neither, such as the Linux console's
       --screen NAME       The screen shown first: overview (default), peers, mempool, blocks,
                           node or events
-      --hide-addresses    Never show peer addresses, for screenshots
+      --hide-addresses    Never show addresses, ASNs or session ids, for screenshots
       --debug             Write a debug log to the default file (the same as --log-level debug)
       --log-level LEVEL   Write a log at LEVEL and above: error, warning, info, debug or trace
       --log-file PATH     Write the log to PATH instead of the default file

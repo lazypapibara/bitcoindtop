@@ -1,4 +1,4 @@
-.Dd November 18, 2026
+.Dd December 13, 2026
 .Dt BITCOINDTOP 1
 .Os
 .Sh NAME
@@ -23,6 +23,7 @@ The cookie is sent only to a node on this machine; a node elsewhere needs
 .Fl -rpc-user
 and
 .Ev BITCOIN_RPC_PASSWORD .
+When a password is set, the cookie is never tried in its place.
 .Pp
 The only outside request is the BTC price, taken from mempool.space's onion
 service through a Tor SOCKS proxy, or from a mempool instance on the local
@@ -64,6 +65,11 @@ or the network's.
 .It Fl -allow-remote-rpc
 Connect to an RPC host outside this machine and the local network, though the
 credentials travel unencrypted; an SSH tunnel is safer.
+Shared addresses
+.Pq Li 100.64.0.0/10
+and IPv4 link-local ones
+.Pq Li 169.254.0.0/16
+count as outside.
 .It Fl -rpc-user Ar user
 The RPC user, with the password in
 .Ev BITCOIN_RPC_PASSWORD .
@@ -109,7 +115,8 @@ The screen shown first:
 or
 .Cm events .
 .It Fl -hide-addresses
-Never show peer or local addresses, on the screens or in the log.
+Never show peer or local addresses, nor peers' network numbers (ASN) and
+session ids, on the screens or in the log.
 .It Fl -debug
 Write a debug log to the default file; the same as
 .Fl -log-level Cm debug .

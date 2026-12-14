@@ -96,9 +96,10 @@ impl TrafficRate {
         Self { window, samples: VecDeque::new() }
     }
 
-    /// Adds a reading at `now` of the total bytes received and sent.
+    /// Adds a reading at `now` of the total bytes received and sent. Either total going down means
+    /// the counters restarted, with the node: the window starts over.
     pub fn add(&mut self, now: f64, received: u64, sent: u64) {
-        if self.samples.back().is_some_and(|&(t, r, _)| received < r || now <= t) {
+        if self.samples.back().is_some_and(|&(t, r, s)| received < r || sent < s || now <= t) {
             self.samples.clear();
         }
         self.samples.push_back((now, received, sent));
@@ -197,6 +198,14 @@ mod tests {
         rate.add(0.0, 10_000, 10_000);
         rate.add(5.0, 50, 20);
         assert_eq!(rate.rates(), None);
+
+        // Only the sent total went down: a restart all the same.
+        let mut rate = TrafficRate::default();
+        rate.add(0.0, 10_000, 10_000);
+        rate.add(1.0, 20_000, 50);
+        assert_eq!(rate.rates(), None);
+        rate.add(2.0, 20_100, 150);
+        assert_eq!(rate.rates(), Some((100.0, 100.0)));
     }
 
     /// Memory stays bounded however many samples arrive within the window.

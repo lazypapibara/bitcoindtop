@@ -36,6 +36,8 @@ cargo test --locked
 cargo test --locked --release
 cargo deny --locked check
 cargo audit
+cargo audit --file fuzz/Cargo.lock
+cargo package --locked
 ```
 
 - **Lints:** `unsafe` code is forbidden, every item needs a doc comment (private ones too), and clippy refuses `unwrap`, `expect`, `panic`, unchecked casts and indexing outside tests. `clippy.toml` refuses the calls that would break a security rule: running programs, listening sockets, unbounded reads, creating files outside the log. An `allow` needs a comment saying why.

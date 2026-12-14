@@ -6,9 +6,17 @@ use crate::price::Currency;
 /// Binary size units, from KB up.
 const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
 
+/// What a size or a rate that can't be one, negative or not a finite number, is shown as.
+const NOT_A_SIZE: &str = "–";
+
 /// A size in binary units: `0 B`, `1023 B`, `2 MB`, with `decimals` from KB up; terabytes always get
-/// one decimal.
+/// one decimal. `–` for a negative or non-finite number.
 pub fn bytes(num: f64, decimals: usize) -> String {
+    if !num.is_finite() || num < 0.0 {
+        return NOT_A_SIZE.to_owned();
+    }
+    // Without the sign of -0.
+    let num = num.abs();
     if num < 1024.0 {
         return format!("{num:.0} B");
     }
@@ -22,8 +30,13 @@ pub fn bytes(num: f64, decimals: usize) -> String {
     format!("{:.1} TB", value / 1024.0)
 }
 
-/// A transfer rate with one decimal from KB/s up: `312 B/s`, `1.2 MB/s`.
+/// A transfer rate with one decimal from KB/s up: `312 B/s`, `1.2 MB/s`. `–` for a negative or
+/// non-finite number.
 pub fn rate(bytes_per_second: f64) -> String {
+    if !bytes_per_second.is_finite() || bytes_per_second < 0.0 {
+        return NOT_A_SIZE.to_owned();
+    }
+    let bytes_per_second = bytes_per_second.abs();
     if bytes_per_second < 1024.0 {
         return format!("{bytes_per_second:.0} B/s");
     }
@@ -188,6 +201,10 @@ mod tests {
             assert_eq!(bytes(num, 0), expected, "{num}");
         }
         assert_eq!((bytes(512.0, 1), bytes(8.1 * 1024f64.powi(3), 1)), ("512 B".into(), "8.1 GB".into()));
+        for num in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            assert_eq!((bytes(num, 0), rate(num)), (NOT_A_SIZE.into(), NOT_A_SIZE.into()), "{num}");
+        }
+        assert_eq!((bytes(-0.0, 0), rate(-0.0)), ("0 B".into(), "0 B/s".into()));
     }
 
     /// The original's `test_format_rate`.

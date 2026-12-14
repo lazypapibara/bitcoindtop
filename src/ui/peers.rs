@@ -809,6 +809,8 @@ impl Ext {
             Self::HbFrom => yes(peer.bip152_hb_from),
             Self::FeeFilter => format!("{:.2}", peer.minfeefilter * 1e5),
             Self::Transport => sanitize::for_screen(&peer.transport_protocol_type).into_owned(),
+            // Under --hide-addresses, what identifies a connection or its network goes too.
+            Self::Session | Self::Asn if ctx.app.hide_addresses => peers::HIDDEN.to_owned(),
             Self::Session if peer.session_id.is_empty() => dash(),
             Self::Session => sanitize::for_screen(&peer.session_id).into_owned(),
             Self::Asn => peer.mapped_as.map_or_else(dash, |asn| asn.to_string()),
@@ -1023,7 +1025,7 @@ fn facts(ctx: &Ctx<'_>, peer: &PeerInfo, width: usize) -> Vec<Line<'static>> {
     let services = if peer.servicesnames.is_empty() { vec![vec![none(ctx)]] } else { names(&peer.servicesnames) };
     lines.extend(wrapped(ctx, "Services", services, &space, width));
     let mut perms = if peer.permissions.is_empty() { vec![vec![l(ctx, "none")]] } else { names(&peer.permissions) };
-    if let Some(asn) = peer.mapped_as {
+    if let Some(asn) = peer.mapped_as.filter(|_| !ctx.app.hide_addresses) {
         perms.push(vec![l(ctx, "· ASN "), v(asn.to_string())]);
     }
     lines.extend(wrapped(ctx, "Perms", perms, &space, width));

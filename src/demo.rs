@@ -77,7 +77,7 @@ pub fn summary<R: Rpc>(rpc: &R, now: u64, demo: Option<Currency>) -> Result<Stri
             mempool.mempoolminfee * 100_000.0
         ),
     );
-    let bands = projected::bands(&rpc.request(&GetMempoolFeeRateDiagram)?);
+    let bands = projected::bands(&rpc.request(&GetMempoolFeeRateDiagram)?.0);
     let bands: Vec<String> = (0..fees::FEE_BANDS.len())
         .rev()
         .filter_map(|i| {
@@ -100,12 +100,20 @@ pub fn summary<R: Rpc>(rpc: &R, now: u64, demo: Option<Currency>) -> Result<Stri
     line("Estimates", format!("{} sat/vB", estimates.join(", ")));
     let template = rpc.request(&GetBlockTemplate)?;
     let next = fees::project_from_template(&template);
-    let (low, high) =
-        next.transactions.iter().fold((f64::MAX, 0.0_f64), |(lo, hi), tx| (lo.min(tx.fee_rate), hi.max(tx.fee_rate)));
+    // An empty template, as right after a block, has no fee range.
+    let range = next
+        .transactions
+        .iter()
+        .map(|tx| tx.fee_rate)
+        .fold(None, |range: Option<(f64, f64)>, rate| {
+            Some(range.map_or((rate, rate), |(low, high)| (low.min(rate), high.max(rate))))
+        })
+        .map(|(low, high)| format!(", {low:.1}–{high:.1} sat/vB"))
+        .unwrap_or_default();
     line(
         "Next block",
         format!(
-            "{} tx, {}, {low:.1}–{high:.1} sat/vB (from the template)",
+            "{} tx, {}{range} (from the template)",
             format::count(next.transactions.len() as u64),
             format::bytes(next.vbytes as f64, 0)
         ),
@@ -169,6 +177,8 @@ mod tests {
     struct Forged {
         node: SimulatedNode,
         calls: std::cell::RefCell<Vec<&'static str>>,
+        /// Whether the block template comes with no transactions.
+        empty_template: bool,
     }
 
     impl Rpc for Forged {
@@ -178,6 +188,9 @@ mod tests {
             let hostile = "x\u{1b}]0;title\u{7}\u{1b}[2Jy";
             if C::METHOD == "getblockchaininfo" {
                 value["chain"] = Value::from(format!("main{hostile}"));
+            }
+            if self.empty_template && C::METHOD == "getblocktemplate" {
+                value["transactions"] = Value::Array(Vec::new());
             }
             if let Some(peers) = value.as_array_mut().filter(|_| C::METHOD == "getpeerinfo") {
                 for peer in peers {
@@ -197,13 +210,24 @@ mod tests {
     /// methods a screen calls, none of [`crate::rpc::NOT_CALLED_YET`].
     #[test]
     fn forged_text_escaped() {
-        let forged = Forged { node: SimulatedNode::at(5 * 3600), calls: std::cell::RefCell::default() };
+        let forged =
+            Forged { node: SimulatedNode::at(5 * 3600), calls: std::cell::RefCell::default(), empty_template: false };
         let text = summary(&forged, 1_780_000_000 + 5 * 3600, None).unwrap();
         assert!(!text.chars().any(|c| c.is_control() && c != '\n'), "{text:?}");
         assert!(text.contains("main"), "{text}");
         for method in forged.calls.borrow().iter() {
             assert!(!crate::rpc::NOT_CALLED_YET.contains(method), "{method}");
         }
+    }
+
+    /// An empty template, as right after a block, gives the next block without a fee range.
+    #[test]
+    fn empty_template() {
+        let forged =
+            Forged { node: SimulatedNode::at(5 * 3600), calls: std::cell::RefCell::default(), empty_template: true };
+        let text = summary(&forged, 1_780_000_000 + 5 * 3600, None).unwrap();
+        let next = text.lines().find(|line| line.starts_with("Next block")).unwrap();
+        assert!(next.ends_with("0 tx, 0 B (from the template)"), "{next}");
     }
 
     /// The summary covers every part, from the simulated node.

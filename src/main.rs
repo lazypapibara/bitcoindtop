@@ -132,14 +132,6 @@ fn run(options: &Options, config: Option<&std::path::Path>) -> ExitCode {
     finish(code)
 }
 
-/// Whether `host` is this machine: a loopback address or `localhost`.
-fn on_this_host(host: &addr::Host) -> bool {
-    match host {
-        addr::Host::Ip(ip) => ip.is_loopback(),
-        addr::Host::Name(name) => name == "localhost",
-    }
-}
-
 /// What running as `root` against the node at `endpoint` means for safety: the warnings to give, or
 /// why bitcoindtop refuses to go on.
 ///
@@ -169,7 +161,7 @@ fn rpc_policy(
             "the RPC host {endpoint} isn't a local address, so the RPC credentials travel unencrypted; consider an SSH tunnel"
         ));
     }
-    if !has_password && !on_this_host(&endpoint.host) {
+    if !has_password && !addr::is_loopback_host(&endpoint.host) {
         warnings.push(format!(
             "the RPC host {endpoint} isn't this machine and no password is set; the cookie is only used for a node \
              here, so give --rpc-user with BITCOIN_RPC_PASSWORD"
@@ -271,7 +263,7 @@ fn dashboard(options: &Options, node: node::settings::Settings, setup: &ui::Setu
     let client = rpc::Client::new(
         connector,
         endpoint.to_string(),
-        rpc::Auth { password: node.password, cookie: node.cookie, local: on_this_host(&endpoint.host) },
+        rpc::Auth { password: node.password, cookie: node.cookie, local: addr::is_loopback_host(&endpoint.host) },
     );
     let mut price = options.price.clone();
     let mut ui_status = Status::default();
@@ -307,12 +299,19 @@ fn dashboard(options: &Options, node: node::settings::Settings, setup: &ui::Setu
     let route = Route::from_options(&price);
     bitcoindtop::info!("{route}; currency {}", price.currency);
     notes.push(route.to_string());
+    // Printed when the dashboard closes, or at once without one: under --hide-addresses, with the
+    // proxy's, the price source's and the node's addresses masked as in the log.
+    if options.hide_addresses {
+        for note in &mut notes {
+            *note = bitcoindtop::nodelog::mask(note);
+        }
+    }
     if interactive() {
         // Until the in-app log arrives, the footer counts the warnings and errors above.
         ui_status.alerts =
             notes.iter().filter(|note| note.starts_with("warning:")).count() + usize::from(ui_status.version.is_none());
         // The free disk space is the network data directory's, when the node is here.
-        let local = on_this_host(&endpoint.host);
+        let local = addr::is_loopback_host(&endpoint.host);
         let datadir = local.then_some(network_dir);
         let sources = ui::Sources {
             rpc: client,
@@ -408,5 +407,13 @@ mod tests {
         let lan = rpc_policy(&at("192.0.2.1:8332"), false, true, false).unwrap_or_default();
         assert!(lan.iter().any(|w| w.contains("no password")));
         assert_eq!(rpc_policy(&at("10.0.0.2:8332"), true, false, false), Ok(Vec::new()));
+        // Carrier-grade NAT and link-local are shared with others: they need consent too.
+        for shared in ["100.64.0.9:8332", "169.254.1.1:8332"] {
+            assert!(rpc_policy(&at(shared), true, false, false).is_err(), "{shared}");
+        }
+        // This machine in its other spellings: no warning about the cookie.
+        for this in ["localhost.:8332", "[::ffff:127.0.0.1]:8332"] {
+            assert_eq!(rpc_policy(&at(this), false, false, false), Ok(Vec::new()), "{this}");
+        }
     }
 }

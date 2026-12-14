@@ -165,6 +165,15 @@ pub const NETWORKS_READ: usize = 32;
 /// The most chain tips read from `getchaintips`: one per stale block or header branch the node has
 /// seen, a few hundred on a node that has run for years; some 150 bytes each.
 pub const CHAIN_TIPS_READ: usize = 10_000;
+/// The most points read from `getmempoolfeeratediagram`: one per chunk of the mempool, and a full
+/// mempool of the default size holds a few hundred thousand transactions.
+pub const DIAGRAM_POINTS_READ: usize = 500_000;
+/// The most transactions read from `getblocktemplate`, and the most each depends on: a block of
+/// 4,000,000 weight units holds under 17,000 of the smallest transactions, 240 units each.
+pub const TEMPLATE_TXS_READ: usize = 20_000;
+/// The longest coinbase input script read, in hexadecimal. Consensus allows 100 bytes, 200 digits;
+/// a longer one is cut to that before the miner's name is looked for.
+pub const COINBASE_HEX_BYTES: usize = 4096;
 /// The most transactions read from `getprivatebroadcastinfo`.
 pub const PRIVATE_TXS_READ: usize = 1000;
 

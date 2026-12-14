@@ -57,7 +57,8 @@ impl Tail {
     }
 
     /// The whole lines added since the last poll, at most [`NODE_LOG_READ_BYTES`] of them; the rest
-    /// waits for the next poll. The first poll starts [`NODE_LOG_TAIL_BYTES`] before the end.
+    /// waits for the next poll. The first poll starts [`NODE_LOG_TAIL_BYTES`] before the end. After a
+    /// rotation the old file is read to its end, over as many polls as that takes, before the new.
     pub fn poll(&mut self) -> io::Result<Vec<String>> {
         let mut lines = Vec::new();
         let at_path = std::fs::metadata(&self.path).map(|m| (m.dev(), m.ino()));
@@ -70,6 +71,9 @@ impl Tail {
             // What the old file got before it was moved, then the new one from its start.
             if self.file.is_some() {
                 self.read(&mut lines)?;
+                if self.unread()? {
+                    return Ok(lines);
+                }
             }
             if let Err(error) = self.open() {
                 // The old file's last lines are kept; if the new one stays unopenable, the next
@@ -95,6 +99,12 @@ impl Tail {
         self.opened = true;
         self.file = Some((file, (metadata.dev(), metadata.ino())));
         Ok(())
+    }
+
+    /// Whether the open file has more past the position than has been read.
+    fn unread(&self) -> io::Result<bool> {
+        let Some((file, _)) = &self.file else { return Ok(false) };
+        Ok(file.metadata()?.len() > self.position)
     }
 
     /// Reads what the open file has past the position into `lines`.
@@ -687,6 +697,19 @@ mod tests {
         let mut new = File::create(&path).unwrap();
         writeln!(new, "first of the new file").unwrap();
         assert_eq!(tail.poll().unwrap(), ["last of the old file", "first of the new file"]);
+        // More of the old file than one poll reads: all of it, then the new one.
+        let line = format!("{}\n", "z".repeat(999));
+        let count = usize::try_from(NODE_LOG_READ_BYTES * 5 / 2 / 1000).unwrap();
+        new.write_all(line.repeat(count).as_bytes()).unwrap();
+        std::fs::rename(&path, path.with_extension("2")).unwrap();
+        let mut new = File::create(&path).unwrap();
+        writeln!(new, "newest").unwrap();
+        let mut read = Vec::new();
+        for _ in 0..4 {
+            read.extend(tail.poll().unwrap());
+        }
+        assert_eq!(read.len(), count + 1);
+        assert_eq!(read.last().map(String::as_str), Some("newest"));
         // Truncation in place.
         drop(new);
         let mut new = std::fs::OpenOptions::new().write(true).truncate(true).open(&path).unwrap();

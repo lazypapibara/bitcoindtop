@@ -39,7 +39,7 @@ Highlights:
 Each [release](https://github.com/lazypapibara/bitcoindtop/releases) has a static binary for `x86_64` and one for `aarch64` (such as a Raspberry Pi on a 64-bit system), with nothing else to install. On the node, with the release's version and the node's architecture:
 
 ```sh
-v=0.7.1 arch=aarch64
+v=0.8.0 arch=aarch64
 base=https://github.com/lazypapibara/bitcoindtop/releases/download/v$v
 curl -LO "$base/bitcoindtop-$v-$arch-unknown-linux-musl.tar.gz" -LO "$base/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
@@ -64,7 +64,7 @@ cargo build --release
 ./target/release/bitcoindtop --demo
 ```
 
-`--demo` shows a simulated node: no node, no node configuration and no network needed. On a terminal it opens the dashboard (keys `1`–`6` and `Tab` for the screens, `x` on Peers for every peer field, `f`, `s` and `/` on Events to filter and search, `Enter` on Node for the panels that don't fit, `?` for help, `q` to quit; `--hide-addresses` keeps addresses off the screen and out of bitcoindtop's log, for screenshots); with output redirected it prints a summary. The simulated node has no log, so Events lists only what bitcoindtop finds through RPC.
+`--demo` shows a simulated node: no node, no node configuration and no network needed. On a terminal it opens the dashboard (keys `1`–`6` and `Tab` for the screens, `x` on Peers for every peer field, `f`, `s` and `/` on Events to filter and search, `Enter` on Node for the panels that don't fit, `?` for help, `q` to quit; `--hide-addresses` keeps addresses, and peers' network numbers (ASN) and session ids, off the screen and out of bitcoindtop's log, for screenshots); with output redirected it prints a summary. The simulated node has no log, so Events lists only what bitcoindtop finds through RPC.
 
 The manual page is `bitcoindtop.1` at the top of the repository; `man ./bitcoindtop.1` shows it without installing it.
 
@@ -72,7 +72,7 @@ To work on bitcoindtop, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Connecting to the node
 
-bitcoindtop finds the node as Bitcoin Core's own tools do: the data directory `~/.bitcoin` (or `--datadir`), its `bitcoin.conf` (or `--conf`) for the network chosen with `--network`, and the authentication cookie there. `--rpc-host`, `--rpc-port` and `--rpc-user` override what `bitcoin.conf` says; the password comes from `BITCOIN_RPC_PASSWORD` or `bitcoin.conf`, never from the command line, where other users could see it. The cookie is used only for a node on the same machine (or reached through an SSH tunnel on `127.0.0.1`); a node elsewhere needs `--rpc-user` and `BITCOIN_RPC_PASSWORD`. `localhost` always means this machine's loopback address, never a name looked up. An RPC host outside this machine and the local network is refused, since the credentials would travel unencrypted: use an SSH tunnel, or `--allow-remote-rpc` if you accept the risk.
+bitcoindtop finds the node as Bitcoin Core's own tools do: the data directory `~/.bitcoin` (or `--datadir`), its `bitcoin.conf` (or `--conf`) for the network chosen with `--network`, and the authentication cookie there. `--rpc-host`, `--rpc-port` and `--rpc-user` override what `bitcoin.conf` says; the password comes from `BITCOIN_RPC_PASSWORD` or `bitcoin.conf`, never from the command line, where other users could see it. The cookie is used only for a node on the same machine (or reached through an SSH tunnel on `127.0.0.1`); a node elsewhere needs `--rpc-user` and `BITCOIN_RPC_PASSWORD`. When a password is set and the node refuses it, bitcoindtop says so: the cookie, which has every right on the node, is never tried in its place. `localhost` always means this machine's loopback address, never a name looked up. An RPC host outside this machine and the local network is refused, since the credentials would travel unencrypted (addresses a provider shares among its customers, `100.64.0.0/10`, and IPv4 link-local ones, `169.254.0.0/16`, count as outside): use an SSH tunnel, or `--allow-remote-rpc` if you accept the risk.
 
 bitcoindtop only ever reads: it refuses to send any method that isn't on its read-only list. On the node, you can give it a user that can call nothing else. Make a password hash with Bitcoin Core's `share/rpcauth/rpcauth.py bitcoindtop`, then add its `rpcauth=` line and these two to `bitcoin.conf`:
 
@@ -157,7 +157,7 @@ The default theme, `terminal`, uses your terminal's own colours, so it matches w
 
 ## Resource use
 
-Measured on a Raspberry Pi 4 at the default intervals: a 2.5 MB binary, about 4 MiB resident, about 0.8 % of one core with the overview open in a 160×48 window and 1.3 % on the Mempool screen, and 12–17 ms to the first frame. bitcoindtop reads only what the screen shows, and draws a frame only when something on it changes.
+Measured on a Raspberry Pi 4 at the default intervals: a 2.6 MB binary, about 4 MiB resident, about 0.7 % of one core with the overview open in a 160×48 window and 1.6 % on the Mempool screen, and 13–16 ms to the first frame. bitcoindtop reads only what the screen shows, and draws a frame only when something on it changes.
 
 ## Security
 

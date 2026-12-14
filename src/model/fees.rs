@@ -66,12 +66,13 @@ pub fn btc_to_sats(btc: f64) -> u64 {
     }
 }
 
-/// An `estimatesmartfee` result in sat/vB, or `None` when it has no estimate (BTC/kvB × 10⁵).
+/// An `estimatesmartfee` result in sat/vB, or `None` when it has no estimate, or none that can be a
+/// fee rate (BTC/kvB × 10⁵).
 pub fn estimate_sats_per_vbyte(estimate: &SmartFee) -> Option<f64> {
-    if !estimate.errors.is_empty() {
+    if !estimate.errors.0.is_empty() {
         return None;
     }
-    estimate.feerate.map(|rate| rate * 100_000.0)
+    estimate.feerate.map(|rate| rate * 100_000.0).filter(|rate| rate.is_finite() && *rate >= 0.0)
 }
 
 /// One transaction of a projected block.
@@ -97,7 +98,7 @@ pub struct BlockProjection {
 /// The next block as `getblocktemplate` proposes it.
 pub fn project_from_template(template: &BlockTemplate) -> BlockProjection {
     let mut projection = BlockProjection::default();
-    for tx in &template.transactions {
+    for tx in &template.transactions.0 {
         let vbytes = tx.weight / 4;
         projection.transactions.push(ProjectedTx { fee_rate: tx.fee as f64 / vbytes.max(1) as f64, vbytes });
         projection.vbytes = projection.vbytes.saturating_add(vbytes);
@@ -139,6 +140,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// An estimate that can't be a fee rate, negative or too large to be finite in sat/vB, is none.
+    #[test]
+    fn impossible_estimates() {
+        let estimate = |feerate: f64| SmartFee { feerate: Some(feerate), blocks: 2, errors: Default::default() };
+        assert_eq!(estimate_sats_per_vbyte(&estimate(0.0001)), Some(10.0));
+        for feerate in [-1.0, 1e308, f64::NAN] {
+            assert_eq!(estimate_sats_per_vbyte(&estimate(feerate)), None, "{feerate}");
+        }
+    }
 
     /// The band of a single transaction paying `fee_sats` for `vbytes`.
     fn band_of(fee_sats: u64, vbytes: u64) -> String {
@@ -197,7 +208,7 @@ mod tests {
         let template: BlockTemplate =
             serde_json::from_value(json!({"height": 1, "previousblockhash": "0".repeat(64), "curtime": 1,
             "bits": "b", "coinbasevalue": 1, "weightlimit": 4_000_000,
-            "transactions": [{"txid": "a", "fee": 1250, "weight": 1000, "depends": []}]}))
+            "transactions": [{"txid": "a".repeat(64), "fee": 1250, "weight": 1000, "depends": []}]}))
             .unwrap();
         let projection = project_from_template(&template);
         assert_eq!((projection.transactions.len(), projection.vbytes), (1, 250));

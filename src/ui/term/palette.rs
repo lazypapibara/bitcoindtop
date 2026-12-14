@@ -100,7 +100,9 @@ pub fn parse(bytes: &[u8]) -> Palette {
     palette
 }
 
-/// Stores the colour of one reply body, such as `4;1;rgb:cccc/0000/0000` or `11;rgb:30/34/46`.
+/// Stores the colour of one reply body, such as `4;1;rgb:cccc/0000/0000` or `11;rgb:30/34/46`. A
+/// body without a readable colour leaves what an earlier reply gave: inside tmux, foreground and
+/// background are answered twice, by tmux and by the outer terminal.
 fn apply(palette: &mut Palette, body: &str) {
     let mut parts = body.split(';');
     match (parts.next(), parts.next(), parts.next()) {
@@ -111,8 +113,8 @@ fn apply(palette: &mut Palette, body: &str) {
                 *slot = Some(color);
             }
         }
-        (Some("10"), Some(spec), None) => palette.foreground = parse_color(spec),
-        (Some("11"), Some(spec), None) => palette.background = parse_color(spec),
+        (Some("10"), Some(spec), None) => palette.foreground = parse_color(spec).or(palette.foreground),
+        (Some("11"), Some(spec), None) => palette.background = parse_color(spec).or(palette.background),
         _ => {}
     }
 }
@@ -180,6 +182,8 @@ mod tests {
         assert_eq!(parse(b"\x1b]4;2;rgb:zz/00/00\x07").reported(), 0);
         assert_eq!(parse(b"\x1b]11;rgb:12345/0/0\x07").background, None);
         assert_eq!(parse(b"\x1b]11;rgba:ffff/0000/0000/ffff\x07").background, Some(Rgb(255, 0, 0)));
+        let twice = parse(b"\x1b]10;rgb:ff/ff/ff\x07\x1b]11;rgb:30/34/46\x07\x1b]10;bad\x07\x1b]11;rgb:zz/0/0\x07");
+        assert_eq!((twice.foreground, twice.background), (Some(Rgb(255, 255, 255)), Some(Rgb(0x30, 0x34, 0x46))));
         assert!(!has_da1_reply(b"\x1b[?62;22"));
         assert!(!has_da1_reply(b"\x1b]11;rgb:0/0/0\x07"));
     }

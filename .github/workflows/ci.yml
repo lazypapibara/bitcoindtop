@@ -4,8 +4,10 @@ name: CI
 # only, a first small job skips the checks, which then count as passed, so such a PR can still merge
 # once the check is required. `main` isn't checked again after a merge: the PR
 # already was, and the weekly workflow checks `main` with fresh advisories and the minimum Rust version.
-# Everything runs in one job, so Rust and the dependencies are set up once; the dependency
-# downloads and build outputs are cached between runs, keyed on Cargo.lock.
+# Every change to the code is also built with the minimum Rust version, in a job of its own, since
+# new code or a dependency update can need a newer Rust than the pinned toolchain shows.
+# The checks run in one job, so Rust and the dependencies are set up once; each job caches its
+# dependency downloads and build outputs between runs, keyed on the compiler and Cargo.lock.
 # Supply-chain rules: actions are pinned to a commit SHA (the version is in the comment), the token is
 # read-only, checkout keeps no credentials, tools are installed from crates.io with --locked at pinned
 # versions, and every cargo command uses --locked so Cargo.lock is exactly what is built. The runner
@@ -151,8 +153,12 @@ jobs:
           # tools/licenses/musl-COPYRIGHT is musl 1.2.5's: a toolchain that links another version
           # needs that version's COPYRIGHT file in its place, and this check updated.
           strings -a "$sysroot/lib/rustlib/aarch64-unknown-linux-musl/lib/self-contained/libc.a" | grep -qx '1\.2\.5'
+      # crates.io gets what `include` in Cargo.toml lists, built on its own before the upload: a file
+      # the code needs but the package leaves out fails here, not at a release.
+      - name: The crate packages and builds on its own
+        run: cargo package --locked
       # deny.toml names the crates allowed a build script and pins each script's hash; a crate in one
-        # list but not the other would be allowed unchecked.
+      # list but not the other would be allowed unchecked.
       - name: Build-script lists in step
         run: |
           allowed=$(sed -n '/^allow-build-scripts = \[/,/^\]/p' deny.toml | grep -o '"[a-z0-9_-]*"' | sort)
@@ -166,6 +172,8 @@ jobs:
           # Warnings are errors: a build script whose hash no longer matches deny.toml is one.
           cargo deny --locked check -D warnings
           cargo audit --deny warnings
+          # The fuzz targets have a lockfile of their own.
+          cargo audit --deny warnings --file fuzz/Cargo.lock
 
   # Integration tests against a real Bitcoin Core on regtest: the oldest release bitcoindtop
   # supports, the newest of its series and the current release. Each is downloaded from
@@ -241,12 +249,42 @@ jobs:
           # The test fails, rather than passing unrun, if the step above left no BITCOIN_BIN.
           REQUIRE_REGTEST: "1"
 
+  # The rust-version in Cargo.toml: once the pinned toolchain above is newer, code or a dependency
+  # update that needs a newer Rust than the minimum would otherwise pass.
+  msrv:
+    name: Minimum Rust version
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the rust-version from Cargo.toml
+        id: rust
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "Minimum Rust version: $msrv"
+          rustup toolchain install "$msrv" --profile minimal && rustup default "$msrv"
+          echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+      - name: Cache dependencies and build outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: msrv-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: msrv-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+      - run: cargo check --locked --all-targets
+
   # The one check for a ruleset to require: it passes only if the first job
-  # succeeded and the checks and regtest tests either passed or were rightly skipped. A required
+  # succeeded and the other jobs either passed or were rightly skipped. A required
   # "Checks" alone would count as passed when it is skipped because the first job failed.
   result:
     name: CI result
-    needs: [changes, checks, regtest]
+    needs: [changes, checks, regtest, msrv]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -257,10 +295,13 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           CHECKS: ${{ needs.checks.result }}
           REGTEST: ${{ needs.regtest.result }}
+          MSRV: ${{ needs.msrv.result }}
         run: |
-          echo "changes: $CHANGES, code changed: $CODE, checks: $CHECKS, regtest: $REGTEST"
+          echo "changes: $CHANGES, code changed: $CODE"
+          echo "checks: $CHECKS, regtest: $REGTEST, minimum Rust version: $MSRV"
           [ "$CHANGES" = "success" ] || exit 1
           if [ "$CODE" = "true" ]; then
             [ "$CHECKS" = "success" ] || exit 1
             [ "$REGTEST" = "success" ] || exit 1
+            [ "$MSRV" = "success" ] || exit 1
           fi

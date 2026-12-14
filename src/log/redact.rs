@@ -8,6 +8,8 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
+use zeroize::Zeroizing;
+
 use crate::secret::{MASK, Secret};
 
 /// How many secrets are kept, their encoded forms included. A long session sees a new cookie at every
@@ -38,11 +40,12 @@ impl Redactor {
     /// whole session, up to [`MAX_KEPT`]; otherwise the oldest go past [`MAX_SECRETS`].
     pub(super) fn add(&mut self, secret: &Secret, keep: bool) {
         let text = secret.expose();
-        let forms = [
-            text.escape_debug().to_string(),
-            serde_json::to_string(text).unwrap_or_default().trim_matches('"').to_owned(),
-            percent_encoded(text),
-        ];
+        // Each form is built where it is kept, or wiped: none is left behind unwiped. The buffers
+        // are sized for the longest form up front, so they never grow and leave a copy.
+        let mut debug = String::with_capacity(text.len().saturating_mul(10));
+        debug.extend(text.escape_debug());
+        let quoted = Zeroizing::new(serde_json::to_string(text).unwrap_or_default());
+        let forms = [debug, quoted.trim_matches('"').to_owned(), percent_encoded(text)];
         self.add_one(secret.clone(), keep);
         for form in forms {
             self.add_one(Secret::new(form), keep);
@@ -77,22 +80,37 @@ impl Redactor {
             return Cow::Borrowed(text);
         }
         found.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        let mut masked = text.to_owned();
+        // Each step's text still holds the secrets not yet replaced: it is built in a buffer sized
+        // for it up front, so growing it leaves no copy behind, and wiped when the next replaces it.
+        let mut masked = Zeroizing::new(text.to_owned());
         for secret in found {
-            masked = masked.replace(secret, MASK);
+            let room = MASK.len().saturating_mul(masked.matches(secret).count());
+            let mut next = Zeroizing::new(String::with_capacity(masked.len().saturating_add(room)));
+            let mut from = 0;
+            for (at, _) in masked.match_indices(secret) {
+                next.push_str(masked.get(from..at).unwrap_or_default());
+                next.push_str(MASK);
+                from = at.saturating_add(secret.len());
+            }
+            next.push_str(masked.get(from..).unwrap_or_default());
+            masked = next;
         }
-        Cow::Owned(masked)
+        Cow::Owned(std::mem::take(&mut *masked))
     }
 }
 
 /// `text` with every byte outside the unreserved set of RFC 3986 written as `%XX`.
 fn percent_encoded(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len().saturating_mul(3));
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(char::from(byte));
         } else {
-            out.push_str(&format!("%{byte:02X}"));
+            // Pushed digit by digit: a formatted "%XX" would be a copy of part of the secret.
+            out.push('%');
+            for digit in [byte >> 4, byte & 0x0f] {
+                out.extend(char::from_digit(u32::from(digit), 16).map(|c| c.to_ascii_uppercase()));
+            }
         }
     }
     out
@@ -123,6 +141,18 @@ mod tests {
             let masked = redactor.mask(&text);
             assert!(!masked.contains("ord"), "{text} -> {masked}");
         }
+    }
+
+    /// Several secrets with escaped characters in one message are all masked, in every form; the
+    /// percent form is what a URL encoder writes.
+    #[test]
+    fn several_secrets_in_one_message() {
+        let (first, second) = ("p%ss \"one\"", "tw\\o\t2");
+        let redactor = with(&[first, second]);
+        assert_eq!(percent_encoded("a b/~"), "a%20b%2F~");
+        let text = format!("{first} {second:?} {} {}", percent_encoded(first), serde_json::to_string(second).unwrap());
+        let masked = redactor.mask(&text);
+        assert!(!masked.contains("one") && !masked.contains("tw"), "{text} -> {masked}");
     }
 
     /// Every occurrence is masked, and text without secrets is borrowed.

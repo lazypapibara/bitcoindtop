@@ -100,6 +100,13 @@ fn hex<'de, D: serde::Deserializer<'de>, const N: usize>(deserializer: D) -> Res
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limited<T, const N: usize>(pub Vec<T>);
 
+impl<T, const N: usize> Default for Limited<T, N> {
+    /// An empty list.
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
 impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for Limited<T, N> {
     /// A JSON array of at most `N` items.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -254,7 +261,7 @@ simple_call!(/// `getbestblockhash`.
     GetBestBlockHash, "getbestblockhash", BlockHash);
 simple_call!(/// `getmempoolfeeratediagram`: the cumulative fee against the cumulative weight of the
     /// mempool's chunks, best first.
-    GetMempoolFeeRateDiagram, "getmempoolfeeratediagram", Vec<FeeRatePoint>);
+    GetMempoolFeeRateDiagram, "getmempoolfeeratediagram", Limited<FeeRatePoint, { crate::limits::DIAGRAM_POINTS_READ }>);
 
 /// `estimatesmartfee` for confirmation within `target` blocks.
 #[derive(Clone, Copy, Debug)]
@@ -699,7 +706,7 @@ pub struct SmartFee {
     pub blocks: u32,
     /// Why there is no estimate.
     #[serde(default)]
-    pub errors: Vec<String>,
+    pub errors: Limited<Short<{ crate::limits::WARNING_BYTES }>, { crate::limits::WARNINGS_READ }>,
 }
 
 /// `getblocktemplate`.
@@ -720,20 +727,21 @@ pub struct BlockTemplate {
     /// Maximum block weight.
     pub weightlimit: u64,
     /// Its transactions, in block order.
-    pub transactions: Vec<TemplateTransaction>,
+    pub transactions: Limited<TemplateTransaction, { crate::limits::TEMPLATE_TXS_READ }>,
 }
 
 /// One transaction of a block template.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct TemplateTransaction {
     /// Its txid.
+    #[serde(deserialize_with = "hash")]
     pub txid: String,
     /// Its fee, satoshis.
     pub fee: u64,
     /// Its weight.
     pub weight: u64,
     /// The template's earlier transactions it spends, 1-based.
-    pub depends: Vec<u32>,
+    pub depends: Limited<u32, { crate::limits::TEMPLATE_TXS_READ }>,
 }
 
 /// `getblockheader`.
@@ -795,6 +803,7 @@ pub struct Block {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CoinbaseTx {
     /// The coinbase input script, as hexadecimal.
+    #[serde(deserialize_with = "hex::<_, { crate::limits::COINBASE_HEX_BYTES }>")]
     pub coinbase: String,
 }
 
@@ -910,7 +919,35 @@ mod tests {
         let best = read::<GetBestBlockHash>(include_str!("../../tests/fixtures/core/getbestblockhash.json")).0;
         let diagram =
             read::<GetMempoolFeeRateDiagram>(include_str!("../../tests/fixtures/core/getmempoolfeeratediagram.json"));
-        assert!(diagram.windows(2).all(|w| w[0].weight <= w[1].weight));
+        assert!(diagram.0.windows(2).all(|w| w[0].weight <= w[1].weight));
+        // Lists and texts past their limits are refused: a fee estimate's errors, a template's
+        // transactions and what each depends on, a txid that isn't one, a coinbase script.
+        let errors =
+            format!(r#"{{"blocks": 2, "errors": [{}]}}"#, vec![r#""e""#; crate::limits::WARNINGS_READ + 1].join(","));
+        assert!(serde_json::from_str::<SmartFee>(&errors).is_err());
+        let long_error = format!(r#"{{"blocks": 2, "errors": ["{}"]}}"#, "e".repeat(crate::limits::WARNING_BYTES + 1));
+        assert!(serde_json::from_str::<SmartFee>(&long_error).is_err());
+        let tx = |txid: &str, depends: usize| {
+            format!(r#"{{"txid": "{txid}", "fee": 1, "weight": 400, "depends": [{}]}}"#, vec!["1"; depends].join(","))
+        };
+        let template = |txs: &str| {
+            format!(
+                r#"{{"height": 1, "previousblockhash": "{}", "curtime": 0, "bits": "1d00ffff", "coinbasevalue": 0,
+                "weightlimit": 4000000, "transactions": [{txs}]}}"#,
+                "0".repeat(64)
+            )
+        };
+        let txid = "ab".repeat(32);
+        assert!(serde_json::from_str::<BlockTemplate>(&template(&tx(&txid, crate::limits::TEMPLATE_TXS_READ))).is_ok());
+        for bad in [tx(&txid, crate::limits::TEMPLATE_TXS_READ + 1), tx("x", 0), tx(&"ab".repeat(33), 0)] {
+            assert!(serde_json::from_str::<BlockTemplate>(&template(&bad)).is_err(), "{bad:.80}");
+        }
+        let many = vec![tx(&txid, 0); crate::limits::TEMPLATE_TXS_READ + 1].join(",");
+        assert!(serde_json::from_str::<BlockTemplate>(&template(&many)).is_err());
+        let coinbase = |hex: String| serde_json::from_value::<CoinbaseTx>(json!({ "coinbase": hex }));
+        assert!(coinbase("ab".repeat(crate::limits::COINBASE_HEX_BYTES / 2)).is_ok());
+        assert!(coinbase("ab".repeat(crate::limits::COINBASE_HEX_BYTES / 2 + 1)).is_err());
+        assert!(coinbase("zz".to_owned()).is_err());
         for text in [
             include_str!("../../tests/fixtures/core/estimatesmartfee-2.json"),
             include_str!("../../tests/fixtures/core/estimatesmartfee-6.json"),

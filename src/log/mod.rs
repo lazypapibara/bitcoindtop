@@ -127,17 +127,23 @@ pub fn enabled(level: Level) -> bool {
 /// Writes one record through the process's logger, if there is one. Use the macros instead: they
 /// check [`enabled`] first and fill in the target.
 pub fn write(level: Level, target: &str, args: fmt::Arguments<'_>) {
+    let to_file = level as u8 <= MAX_LEVEL.load(Ordering::Relaxed);
+    if level > Level::Warning && !to_file {
+        return;
+    }
+    // Formatted once for both, and wiped once written, in case a secret was formatted into it.
+    let raw = Zeroizing::new(fmt::format(args));
     if level <= Level::Warning {
         // Masked like the file's records; without the secrets' lock, the message is withheld.
-        let message = try_mask(&args.to_string()).unwrap_or_else(|| "(message withheld)".to_owned());
+        let message = try_mask(&raw).unwrap_or_else(|| "(message withheld)".to_owned());
         let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         recent::record(level, target, message, time);
     }
-    if level as u8 > MAX_LEVEL.load(Ordering::Relaxed) {
+    if !to_file {
         return;
     }
     if let Some(logger) = LOGGER.get() {
-        logger.log(level, target, args);
+        logger.log_text(level, target, &raw);
         if logger.failed() {
             // The file can't be written any more: stop formatting records nobody will see.
             MAX_LEVEL.store(0, Ordering::Relaxed);
@@ -176,7 +182,7 @@ pub fn hide_addresses() {
 }
 
 /// `text` with every registered secret masked, and its addresses under [`hide_addresses`].
-fn mask(text: &str) -> String {
+pub(crate) fn mask(text: &str) -> String {
     let masked = SECRETS.lock().unwrap_or_else(PoisonError::into_inner).mask(text).into_owned();
     without_addresses(masked, HIDE_ADDRESSES.load(Ordering::Relaxed))
 }
@@ -304,21 +310,26 @@ impl Logger {
     /// Writes one record now, from the calling thread.
     pub fn log(&self, level: Level, target: &str, args: fmt::Arguments<'_>) {
         // Wiped once written, in case a secret was formatted into it by mistake.
-        let message = Zeroizing::new(fmt::format(args));
-        let message = cut(mask(&message));
+        self.log_text(level, target, &Zeroizing::new(fmt::format(args)));
+    }
+
+    /// Like [`Logger::log`] for a message already formatted, `raw`: masked, cut and written.
+    fn log_text(&self, level: Level, target: &str, raw: &str) {
+        let message = cut(mask(raw));
         self.write_record(&mut self.lock(), level, target, &message, Instant::now(), SystemTime::now());
     }
 
     /// Like [`Logger::log`] for a message already masked, but gives up instead of waiting if another
     /// record is being written. Used by the panic hook, which may run in the thread that holds the
-    /// lock.
+    /// lock. Nothing is throttled: a backtrace's repeated lines, as in a recursion, are all written,
+    /// and the process may end before a summary would be.
     fn try_log(&self, level: Level, target: &str, masked: &str) {
         let mut state = match self.state.try_lock() {
             Ok(state) => state,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return,
         };
-        self.write_record(&mut state, level, target, masked, Instant::now(), SystemTime::now());
+        Self::write_line(&mut state, level, target, masked, SystemTime::now());
     }
 
     /// Whether writing has failed and stopped.
@@ -559,6 +570,20 @@ mod tests {
         assert!(lines[0].contains(" WARN [") && lines[0].ends_with("] t: getnettotals failed"), "{}", lines[0]);
         assert!(lines[1].contains("getnettotals failed … repeated 11 times in the last 61 s"), "{}", lines[1]);
         assert!(lines[2].ends_with("t: other"));
+    }
+
+    /// The panic hook's records aren't throttled: a backtrace's repeated lines are all written.
+    #[test]
+    fn crash_records_unthrottled() {
+        let dir = TempDir::new("crash-lines");
+        let logger = logger_in(&dir);
+        for _ in 0..5 {
+            logger.try_log(Level::Error, "bitcoindtop::crash", "backtrace: recurse");
+        }
+        assert_eq!(logger.finish(), None);
+        let lines = lines(&dir);
+        assert_eq!(lines.len(), 5, "{lines:#?}");
+        assert!(lines.iter().all(|line| line.ends_with("backtrace: recurse")));
     }
 
     /// Whatever is still throttled is summarised by `finish`.

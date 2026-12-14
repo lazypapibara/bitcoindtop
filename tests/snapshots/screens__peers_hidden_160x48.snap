@@ -20,7 +20,7 @@ expression: texts.get(1).unwrap()
 │      8 full   onion (hidden)     Satoshi:31.0.0   450   45M   13M  11h v2 ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀        ││ BIP152   hb to no · from no                         │
 │      7 full   ipv4  (hidden)     Knots:20251010   400   31M  8.7M  10h    ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀        ││ Addr     1,100 processed · 0 limited                │
 │      6 full   ipv4  (hidden)     Satoshi:29.1.0   350   21M  4.5M   9h v2 ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀        ││ Services NETWORK WITNESS NETWORK_LIMITED P2P_V2     │
-│      5 full   ipv4  (hidden)     Satoshi:30.2.0   300   11M  9.7M   8h    ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀        ││ Perms    noban · ASN 64498                          │
+│      5 full   ipv4  (hidden)     Satoshi:30.2.0   300   11M  9.7M   8h    ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀        ││ Perms    noban                                      │
 │      4 full   onion (hidden)     Satoshi:31.0.0   250   35M  6.8M   7h v2 ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀        ││                                                     │
 │      3 full   ipv4  (hidden)     Knots:20251010   200   26M  3.9M   6h    ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀        ││ Traffic  ↓ 9.7 MB  ↑ 37.7 MB                        │
 │      2 full   ipv4  (hidden)     Satoshi:29.1.0   150   19M  7.2M   5h v2 ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀        ││ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀ │

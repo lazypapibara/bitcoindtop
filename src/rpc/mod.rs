@@ -4,10 +4,11 @@
 //!   anything is sent. The same list makes the `rpcwhitelist` line the README recommends, so the
 //!   two can't drift.
 //! - **Batches:** many calls in one request, each answered or failed on its own.
-//! - **Authentication:** a user and password if given, otherwise the cookie. On a 401 the
-//!   cookie is read again and the call retried once with it if it changed, so a node restart (new
-//!   cookie) or a cookie created after startup is picked up, and a refused password falls back to the
-//!   cookie. Credentials live in [`Secret`]s and are registered with the logger.
+//! - **Authentication:** a user and password if given, otherwise the cookie. A refused password is
+//!   an error: the cookie, which has every right on the node, never stands in for a user that
+//!   `rpcwhitelist` limits. Without a password, on a 401 the cookie is read again and the call retried
+//!   once with it if it changed, so a node restart (new cookie) or a cookie created after startup is
+//!   picked up. Credentials live in [`Secret`]s and are registered with the logger.
 //! - **Records:** each exchange is logged at DEBUG with its method, size, status and duration,
 //!   never its payload; slow ones at WARN; the payload, cut to 4 KiB, only at TRACE.
 //!
@@ -100,22 +101,24 @@ pub fn whitelist_lines_in_use(user: &str) -> String {
 /// How the client authenticates.
 #[derive(Debug)]
 pub struct Auth {
-    /// A user and password to try first.
+    /// A user and password: when given, the only credentials sent.
     pub password: Option<(String, Secret)>,
-    /// The cookie file, read when there is no password or it is refused.
+    /// The cookie file, read when there is no password.
     pub cookie: PathBuf,
     /// Whether the RPC host is this machine. The cookie belongs to the node on this machine, so it
-    /// is never sent anywhere else, not even after a refused password.
+    /// is never sent anywhere else.
     pub local: bool,
 }
 
-/// The `Authorization` header in use, and what to fall back to.
+/// The `Authorization` header in use, and where a fresh one may come from.
 struct AuthState {
     /// The header value currently sent, `Basic …`; `None` when there are no credentials yet.
     header: Option<Secret>,
     /// The cookie file.
     cookie: PathBuf,
-    /// Whether the cookie may be sent: only to a node on this machine.
+    /// Whether the header holds a configured user and password.
+    password: bool,
+    /// Whether the cookie may be sent: only to a node on this machine, and only without a password.
     cookie_allowed: bool,
 }
 
@@ -157,17 +160,17 @@ impl<C: Connect> Client<C> {
     /// A client for the node at `host` (as `host:port`, for the `Host` header) reached through
     /// `connector`, authenticating with `auth`.
     pub fn new(connector: C, host: String, auth: Auth) -> Self {
+        let password = auth.password.is_some();
+        let cookie_allowed = auth.local && !password;
         let header = match auth.password {
-            Some((user, password)) => {
-                Some(basic_header(&Zeroizing::new(format!("{user}:{}", password.expose())), true))
-            }
-            None if auth.local => read_cookie_header(&auth.cookie),
+            Some((user, password)) => Some(basic_header(&user, password.expose(), true)),
+            None if cookie_allowed => read_cookie_header(&auth.cookie),
             None => None,
         };
         Self {
             connector,
             host,
-            auth: Mutex::new(AuthState { header, cookie: auth.cookie, cookie_allowed: auth.local }),
+            auth: Mutex::new(AuthState { header, cookie: auth.cookie, password, cookie_allowed }),
             next_id: AtomicU64::new(1),
         }
     }
@@ -218,8 +221,18 @@ impl<C: Connect> Client<C> {
             .collect();
         let label = format!("batch of {} ({})", calls.len(), R::METHOD);
         let response = self.exchange(&Value::Array(body), &label, &[R::METHOD])?;
-        let replies: Vec<Reply<'_>> = serde_json::from_slice(&response)
-            .map_err(|_| RpcError::Malformed("the response to a batch isn't an array of JSON-RPC objects"))?;
+        let replies: Vec<Reply<'_>> = match serde_json::from_slice(&response) {
+            Ok(replies) => replies,
+            // A whole-batch failure comes back as a single error object, the node's error.
+            Err(_) => {
+                return Err(match serde_json::from_slice::<Reply<'_>>(&response) {
+                    Ok(Reply { error: Some(error), .. }) => {
+                        RpcError::Node { code: error.code, message: error.message.chars().take(500).collect() }
+                    }
+                    _ => RpcError::Malformed("the response to a batch isn't an array of JSON-RPC objects"),
+                });
+            }
+        };
         let mut results: Vec<Option<Result<R::Response, RpcError>>> = calls.iter().map(|_| None).collect();
         for reply in replies {
             let slot = reply.id.and_then(|id| id.checked_sub(first)).and_then(|i| usize::try_from(i).ok());
@@ -418,17 +431,17 @@ fn timeout_for(methods: &[&str]) -> Duration {
     }
 }
 
-/// `Basic …` for `credentials` (`user:password`), registered with the logger with its parts:
-/// for the whole session if `lasting`, as configured credentials are, otherwise as a cookie's.
-fn basic_header(credentials: &str, lasting: bool) -> Secret {
+/// `Basic …` for `user` and `password`, registered with the logger with its parts, the password
+/// exactly as given: for the whole session if `lasting`, as configured credentials are, otherwise as
+/// a cookie's.
+fn basic_header(user: &str, password: &str, lasting: bool) -> Secret {
     let register = if lasting { crate::log::register_lasting_secret } else { crate::log::register_secret };
+    let credentials = Zeroizing::new(format!("{user}:{password}"));
     let token = base64::encode(credentials.as_bytes());
     let header = Secret::new(format!("Basic {}", token.as_str()));
     register(&header);
     register(&Secret::new(token.to_string()));
-    if let Some((_, password)) = credentials.split_once(':') {
-        register(&Secret::new(password.to_owned()));
-    }
+    register(&Secret::new(password.to_owned()));
     header
 }
 
@@ -436,7 +449,8 @@ fn basic_header(credentials: &str, lasting: bool) -> Secret {
 /// missing cookie is normal before the node first starts.
 fn read_cookie_header(path: &std::path::Path) -> Option<Secret> {
     match cookie::read(path) {
-        Ok(cookie) => Some(basic_header(cookie.expose(), false)),
+        // Checked as `user:password` when read; Core's user, `__cookie__`, has no `:`.
+        Ok(cookie) => cookie.expose().split_once(':').map(|(user, password)| basic_header(user, password, false)),
         Err(error) => {
             crate::debug!("no usable cookie: {}", crate::log::chain(&error));
             None
@@ -450,6 +464,7 @@ fn unauthorized(auth: &AuthState) -> RpcError {
         cookie: auth.cookie.clone(),
         cookie_found: auth.cookie.is_file(),
         cookie_used: auth.cookie_allowed,
+        password: auth.password,
     }
 }
 
@@ -522,8 +537,10 @@ pub enum RpcError {
         cookie: PathBuf,
         /// Whether it was there.
         cookie_found: bool,
-        /// Whether it could be used: only for a node on this machine.
+        /// Whether it could be used: only for a node on this machine, without a password.
         cookie_used: bool,
+        /// Whether a configured user and password were refused.
+        password: bool,
     },
     /// The node refused the method for this user (`rpcwhitelist`).
     Forbidden(String),
@@ -572,6 +589,11 @@ impl fmt::Display for RpcError {
             }
             Self::Connect(error) => write!(f, "{error}"),
             Self::Http(error) => write!(f, "{error}"),
+            Self::Unauthorized { password: true, .. } => write!(
+                f,
+                "the node refused the user and password: check rpcuser and rpcpassword or rpcauth; the \
+                 cookie isn't tried in their place, since it has every right on the node"
+            ),
             Self::Unauthorized { cookie_used: false, .. } => write!(
                 f,
                 "the node refused the credentials: check rpcuser and rpcpassword or rpcauth; the cookie is \

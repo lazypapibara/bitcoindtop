@@ -110,6 +110,11 @@ const BLOCKS_BACKOFF: u32 = 30;
 /// waits for it, is held up for little more than an interval.
 const BLOCKS_PER_READ: usize = 12;
 
+/// How many times a tip's statistics and miner are read at most: when it comes, and on the next
+/// polls if that failed. A failure that lasts, such as a method the node doesn't allow, then costs
+/// the node and the log a few calls a block rather than one every poll.
+const TIP_READS: u32 = 3;
+
 /// The network's traffic.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Traffic {
@@ -265,6 +270,11 @@ pub struct Collector<R> {
     screen: Screen,
     /// The tip whose per-block values have been read.
     tip: Option<String>,
+    /// The tip whose statistics and miner have been read: until they are, they are read again on
+    /// the next polls, up to [`TIP_READS`] times in all.
+    tip_block: Option<String>,
+    /// How many times the current tip's statistics and miner have been read.
+    tip_reads: u32,
     /// The epoch's first block and its time, kept until the epoch changes.
     epoch_start: Option<(u64, u64)>,
     /// How often the fast group runs; the peers group runs at twice it.
@@ -296,6 +306,8 @@ impl<R: Rpc> Collector<R> {
             due: [Duration::ZERO; 8],
             screen: Screen::default(),
             tip: None,
+            tip_block: None,
+            tip_reads: 0,
             epoch_start: None,
             interval: DEFAULT_INTERVAL,
             blocks_batch: BLOCKS_PER_READ,
@@ -491,7 +503,9 @@ impl<R: Rpc> Collector<R> {
             if moved.is_some() {
                 self.overview.new_block_at = Some(unix);
             }
-            self.per_block(height, &hash, tip_time);
+            self.tip_reads = 0;
+            self.read_tip(height, &hash);
+            self.per_block(height, tip_time);
             if let Some((from, moved)) = moved {
                 let found = events::new_tip(from, height, moved, &self.overview.blocks);
                 self.record(unix, found);
@@ -501,6 +515,9 @@ impl<R: Rpc> Collector<R> {
             if let Some(heavy) = self.due.get_mut(2) {
                 *heavy = now;
             }
+        } else if self.tip_block.as_deref() != Some(hash.as_str()) && self.tip_reads < TIP_READS {
+            // The tip's block couldn't be read when it came: once more.
+            self.read_tip(height, &hash);
         }
     }
 
@@ -539,29 +556,34 @@ impl<R: Rpc> Collector<R> {
         Moved::Reorg(events::fork(from, &held, &current))
     }
 
-    /// The tip's statistics and miner, mining info, fee estimates and the epoch.
-    fn per_block(&mut self, height: u64, hash: &str, tip_time: u64) {
-        match self.rpc.request(&GetBlockStats { height }) {
-            Ok(stats) => {
-                let (miner, previous) = match self.rpc.request(&GetBlock { hash: hash.to_owned() }) {
-                    Ok(block) => (block_miner(&block), block.previousblockhash),
-                    Err(error) => {
-                        self.failed("getblock", &error);
-                        (String::new(), None)
-                    }
-                };
-                let tip = LastBlock { stats, miner, previous };
-                // Blocks that came since the newest held, read first so the chain stays whole
-                // rather than being taken for a reorganisation and read again.
-                let missing = self.overview.blocks.missing_below(height, BLOCKS_PER_READ);
-                for block in self.read_blocks(&missing) {
-                    Arc::make_mut(&mut self.overview.blocks).tip(block);
-                }
-                Arc::make_mut(&mut self.overview.blocks).tip(tip.clone());
-                self.overview.last_block = Some(tip);
-            }
-            Err(error) => self.failed("getblockstats", &error),
+    /// The tip's statistics and miner, both of the block `hash`. When either can't be read, or the
+    /// statistics, asked by height, are of another block because the tip moved in between, nothing
+    /// is kept, and the next poll reads them again, up to [`TIP_READS`] times in all.
+    fn read_tip(&mut self, height: u64, hash: &str) {
+        self.tip_reads = self.tip_reads.saturating_add(1);
+        let stats = match self.rpc.request(&GetBlockStats { height }) {
+            Ok(stats) if stats.blockhash == hash => stats,
+            Ok(_) => return,
+            Err(error) => return self.failed("getblockstats", &error),
+        };
+        let block = match self.rpc.request(&GetBlock { hash: hash.to_owned() }) {
+            Ok(block) => block,
+            Err(error) => return self.failed("getblock", &error),
+        };
+        let tip = LastBlock { stats, miner: block_miner(&block), previous: block.previousblockhash };
+        // Blocks that came since the newest held, read first so the chain stays whole rather than
+        // being taken for a reorganisation and read again.
+        let missing = self.overview.blocks.missing_below(height, BLOCKS_PER_READ);
+        for block in self.read_blocks(&missing) {
+            Arc::make_mut(&mut self.overview.blocks).tip(block);
         }
+        Arc::make_mut(&mut self.overview.blocks).tip(tip.clone());
+        self.overview.last_block = Some(tip);
+        self.tip_block = Some(hash.to_owned());
+    }
+
+    /// The mining info, fee estimates and the epoch, read with each new tip.
+    fn per_block(&mut self, height: u64, tip_time: u64) {
         match self.rpc.request(&GetMiningInfo) {
             Ok(mining) => self.overview.mining = Some(mining),
             Err(error) => self.failed("getmininginfo", &error),
@@ -872,7 +894,7 @@ impl<R: Rpc> Collector<R> {
             return false;
         }
         match self.rpc.request(&GetMempoolFeeRateDiagram) {
-            Ok(diagram) => {
+            Ok(Limited(diagram)) => {
                 self.overview.projection = Arc::new(projected::Projection::of(&diagram));
                 self.overview.diagram = Arc::new(diagram);
             }
@@ -1007,8 +1029,16 @@ pub fn spawn_system(
 }
 
 /// Fetches the price on its own thread along `route`: once at start, then every five
-/// minutes with a random spread, until the UI goes away. Nothing runs when the route is off.
-pub fn spawn_price(route: crate::price::Route, updates: SyncSender<Update>) -> io::Result<Option<JoinHandle<()>>> {
+/// minutes with a random spread, until the UI goes away or `stop` is closed, which also ends the
+/// wait between two fetches. Nothing runs when the route is off.
+///
+/// The thread's SOCKS credentials are a [`crate::secret::Secret`], wiped when the thread ends: a
+/// thread still asleep when the process exits would never wipe them.
+pub fn spawn_price(
+    route: crate::price::Route,
+    updates: SyncSender<Update>,
+    stop: Receiver<()>,
+) -> io::Result<Option<JoinHandle<()>>> {
     use crate::net::connector::Connector;
     use crate::net::socks::Credentials;
     if matches!(route, crate::price::Route::Off(_)) {
@@ -1030,7 +1060,10 @@ pub fn spawn_price(route: crate::price::Route, updates: SyncSender<Update>) -> i
                 return;
             }
             let random = crate::rand::u64().unwrap_or(0);
-            std::thread::sleep(crate::price::next_refresh(random));
+            if let Err(RecvTimeoutError::Disconnected) | Ok(()) = stop.recv_timeout(crate::price::next_refresh(random))
+            {
+                return;
+            }
         }
     })
     .map(Some)
@@ -1055,13 +1088,24 @@ mod tests {
         calls: Calls,
         /// The largest batch answered; larger ones fail, as one past the answer's limit would.
         batch_limit: usize,
+        /// A method that fails, as on a busy node.
+        fail: Option<&'static str>,
+        /// Whether `getblockstats` answers for another block, as when the tip moves between calls.
+        other_stats: bool,
     }
 
     impl Rpc for Counting {
         /// Counts, then asks the simulated node.
         fn request<C: Call>(&self, call: &C) -> Result<C::Response, RpcError> {
             *self.calls.lock().unwrap().entry(C::METHOD).or_default() += 1;
-            self.node.request(call)
+            if self.fail == Some(C::METHOD) {
+                return Err(RpcError::Malformed("busy"));
+            }
+            let mut value = self.node.answer(C::METHOD, &call.params())?;
+            if self.other_stats && C::METHOD == "getblockstats" {
+                value["blockhash"] = serde_json::Value::from("0".repeat(64));
+            }
+            crate::rpc::decode::<C>(value)
         }
 
         /// Counts each call of the batch.
@@ -1084,7 +1128,8 @@ mod tests {
         let read = Arc::clone(&clock);
         let node = SimulatedNode::new(start, Arc::new(move || read.load(Ordering::SeqCst)));
         let calls = Arc::new(Mutex::new(BTreeMap::new()));
-        (Collector::new(Counting { node, calls: Arc::clone(&calls), batch_limit: usize::MAX }), clock, calls)
+        let rpc = Counting { node, calls: Arc::clone(&calls), batch_limit: usize::MAX, fail: None, other_stats: false };
+        (Collector::new(rpc), clock, calls)
     }
 
     /// Runs `collector` second by second for `seconds`, moving the node's clock along.
@@ -1108,6 +1153,73 @@ mod tests {
         assert_eq!(overview.updated, Some(clock.load(Ordering::SeqCst)));
         assert!(!overview.failing);
         assert_eq!(overview.failures, 0);
+    }
+
+    /// The price thread ends as soon as its stop channel closes, between two fetches, rather than
+    /// sleeping out the five minutes with its credentials.
+    #[test]
+    fn price_thread_stops() {
+        let route = crate::price::Route::Local {
+            endpoint: crate::net::addr::parse_host_port("127.0.0.1:1").unwrap(),
+            path: "/api/v1/prices".to_owned(),
+        };
+        let (updates, received) = std::sync::mpsc::sync_channel(1);
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let thread = spawn_price(route, updates, stopped).unwrap().unwrap();
+        assert!(matches!(received.recv_timeout(Duration::from_secs(10)), Ok(Update::Price(Err(_)))));
+        drop(stop);
+        let start = Instant::now();
+        while !thread.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(5), "the price thread didn't stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A new tip whose block can't be read when it comes, or whose statistics are of another block,
+    /// is read again on the next polls until it is.
+    #[test]
+    fn tip_read_again() {
+        let height = |c: &Collector<Counting>| c.overview().chain.as_ref().map(|chain| chain.blocks);
+        let last = |c: &Collector<Counting>| c.overview().last_block.as_ref().map(|block| block.stats.height);
+        for (fail, other_stats) in [(Some("getblockstats"), false), (Some("getblock"), false), (None, true)] {
+            let (mut collector, clock, _) = collector();
+            run(&mut collector, &clock, 0, 1);
+            assert_eq!(last(&collector), height(&collector));
+            collector.rpc.fail = fail;
+            collector.rpc.other_stats = other_stats;
+            let first = height(&collector);
+            let mut s = 1;
+            while height(&collector) == first && s < 3600 {
+                run(&mut collector, &clock, s, 1);
+                s += 1;
+            }
+            assert!(s < 3600, "no block in an hour");
+            run(&mut collector, &clock, s, 1);
+            assert_eq!(last(&collector), first, "{fail:?}");
+            collector.rpc.fail = None;
+            collector.rpc.other_stats = false;
+            run(&mut collector, &clock, s + 1, 4);
+            assert_eq!(last(&collector), height(&collector), "{fail:?}");
+            assert!(collector.overview().last_block.as_ref().is_some_and(|block| !block.miner.is_empty()));
+        }
+    }
+
+    /// A tip's block that can never be read, as with a method the node doesn't allow, is tried a
+    /// few times a block, not on every poll.
+    #[test]
+    fn tip_reads_bounded() {
+        for fail in ["getblockstats", "getblock"] {
+            let (mut collector, clock, _) = collector();
+            collector.rpc.fail = Some(fail);
+            let first = collector.overview().chain.as_ref().map_or(0, |chain| chain.blocks);
+            run(&mut collector, &clock, 0, 3600);
+            let blocks = collector.overview().chain.as_ref().map_or(0, |chain| chain.blocks) - first;
+            let failures = collector.overview().failures;
+            assert!(
+                blocks > 0 && failures <= u64::from(TIP_READS) * (blocks + 1),
+                "{fail}: {failures} in {blocks} blocks"
+            );
+        }
     }
 
     /// A new tip is timed when it is read, but not the one found by the first read.

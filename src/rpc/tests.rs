@@ -219,6 +219,24 @@ fn batches() {
     assert_eq!(node.calls.get(), 1);
 }
 
+/// A batch refused whole, with one error object instead of an array, fails with the node's error,
+/// read straight into types as from a generic batch.
+#[test]
+fn batch_refused_whole() {
+    let dir = TempDir::new("rpc-batch-refused");
+    let node = FakeNode::new(
+        "u:p",
+        |_| json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "batch too large"}}),
+    );
+    let client = client(&node, &dir, Some(("u", "p")));
+    for error in [
+        client.request_batch(&[types::Uptime, types::Uptime]).unwrap_err(),
+        client.batch(&[("uptime", json!([]))]).unwrap_err(),
+    ] {
+        assert!(matches!(&error, RpcError::Node { code: -32600, message } if message == "batch too large"), "{error}");
+    }
+}
+
 /// A new cookie after the node restarts is picked up: one retry, then used directly
 /// (`test_new_cookie_after_bitcoind_restart_is_picked_up`).
 #[test]
@@ -245,14 +263,20 @@ fn cookie_created_later() {
     client.call("uptime", json!([])).unwrap();
 }
 
-/// A refused password falls back to the cookie (`test_rejected_password_falls_back_to_cookie`).
+/// A refused password is an error, even on this machine with a cookie the node would take: the
+/// cookie has every right on the node, and the user is the one `rpcwhitelist` limits.
 #[test]
-fn password_falls_back_to_cookie() {
+fn password_never_falls_back_to_cookie() {
     let dir = TempDir::new("rpc-fallback");
     write_cookie(&dir.path().join(".cookie"), "__cookie__:abc");
     let node = FakeNode::new("__cookie__:abc", answer_ok);
     let client = client(&node, &dir, Some(("alice", "wrong")));
-    client.call("uptime", json!([])).unwrap();
+    let error = client.call("uptime", json!([])).unwrap_err();
+    assert!(matches!(error, RpcError::Unauthorized { cookie_used: false, password: true, .. }), "{error:?}");
+    assert!(error.to_string().contains("refused the user and password"), "{error}");
+    assert_eq!(node.calls.get(), 1);
+    let last = String::from_utf8_lossy(&node.last_request.borrow()).into_owned();
+    assert!(!last.contains("X19jb29raWVfXzphYmM"), "{last}");
 }
 
 /// The cookie never leaves this machine: a node elsewhere gets no cookie, neither at first nor after
@@ -264,11 +288,12 @@ fn cookie_stays_local() {
     let node = FakeNode::new("__cookie__:abc", answer_ok);
     let client = client_at(&node, &dir, Some(("alice", "wrong")), false);
     let error = client.call("uptime", json!([])).unwrap_err();
-    assert!(matches!(error, RpcError::Unauthorized { cookie_used: false, .. }));
-    assert!(error.to_string().contains("--rpc-user and BITCOIN_RPC_PASSWORD"), "{error}");
+    assert!(matches!(error, RpcError::Unauthorized { cookie_used: false, password: true, .. }));
     assert_eq!(node.calls.get(), 1);
     let client = client_at(&node, &dir, None, false);
-    assert!(client.call("uptime", json!([])).is_err());
+    let error = client.call("uptime", json!([])).unwrap_err();
+    assert!(matches!(error, RpcError::Unauthorized { cookie_used: false, password: false, .. }));
+    assert!(error.to_string().contains("--rpc-user and BITCOIN_RPC_PASSWORD"), "{error}");
     let last = String::from_utf8_lossy(&node.last_request.borrow()).into_owned();
     assert!(!last.contains("X19jb29raWVfXzphYmM") && !last.contains("Authorization"), "{last}");
 }
@@ -314,6 +339,17 @@ fn credentials_are_registered_secrets() {
     assert_eq!(format!("{header:?} {header}"), "*** ***");
     let error = client.call("uptime", json!([])).unwrap_err();
     assert!(!error.to_string().contains("unique-rpc-password-7c1"));
+}
+
+/// A configured password is masked in the log exactly, even with a user name holding a `:`, which
+/// the settings refuse but the client takes as given.
+#[test]
+fn password_masked_whatever_the_user() {
+    let dir = TempDir::new("rpc-mask");
+    let node = FakeNode::new("u:p", answer_ok);
+    let _client = client(&node, &dir, Some(("alice:bob", "unique-rpc-password-3e9")));
+    let masked = crate::log::mask("the password unique-rpc-password-3e9 alone");
+    assert!(!masked.contains("unique-rpc-password-3e9"), "{masked}");
 }
 
 /// The `result` of the recorded response to `method`.

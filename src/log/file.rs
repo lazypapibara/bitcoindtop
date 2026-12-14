@@ -8,11 +8,13 @@
 //! - An existing file is opened with `O_NOFOLLOW` and `O_NONBLOCK` (a FIFO planted in its place can't
 //!   block the program), and then checked on the open descriptor: it must be a regular file owned by
 //!   the user running bitcoindtop, or it is refused. Looser permissions are tightened to `0600`.
-//! - bitcoindtop's own directory (the default location) is checked the same way: not a symlink, a
-//!   directory, owned by the user, tightened to `0700`. A directory the user chose with `--log-file`
-//!   is theirs and is left as it is.
+//! - bitcoindtop's own directory (the default location) is checked the same way, on a descriptor
+//!   opened with `O_NOFOLLOW`: not a symlink, a directory, owned by the user, tightened to `0700`. A
+//!   directory the user chose with `--log-file` is theirs and is left as it is.
 //! - At 5 MiB the file is rotated: `bitcoindtop.log` becomes `.1`, `.1` becomes `.2` and so on up to
-//!   three backups; the oldest is replaced by the rename, so nothing is ever deleted.
+//!   three backups; the oldest is replaced by the rename, so nothing is ever deleted. Another
+//!   bitcoindtop writing the same file may have rotated it first: then the new file is appended to,
+//!   checked as an existing one, instead of rotated again.
 
 // Code reading outside input: no unchecked arithmetic.
 #![deny(clippy::arithmetic_side_effects)]
@@ -50,6 +52,8 @@ pub(super) struct LogFile {
     /// Whether rotation failed once; it isn't tried again, and the file grows up to twice its size,
     /// where writing stops.
     rotation_failed: bool,
+    /// The user the file must belong to, when another bitcoindtop's new file is opened.
+    user: u32,
 }
 
 impl LogFile {
@@ -80,7 +84,7 @@ impl LogFile {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open_existing(path, user)?,
             Err(error) => return Err(OpenError::io(path, "create", error)),
         };
-        Ok(Self { path: path.to_owned(), file, size, max_bytes, backups: backups.max(1), rotation_failed: false })
+        Ok(Self { path: path.to_owned(), file, size, max_bytes, backups: backups.max(1), rotation_failed: false, user })
     }
 
     /// Appends `line`, rotating first if it would take the file past its size. Returns the rotation's
@@ -105,14 +109,41 @@ impl LogFile {
         Ok(rotation_error)
     }
 
-    /// Shifts the backups up by one, moves the file to `.1` and starts a new one.
+    /// Shifts the backups up by one, moves the file to `.1` and starts a new one; or, when another
+    /// bitcoindtop writing the same file has just done so, appends to its new file.
     fn rotate(&mut self) -> io::Result<()> {
+        if self.moved() {
+            return self.reopen();
+        }
         for n in (1..self.backups).rev() {
             rename_if_present(&self.backup(n), &self.backup(n.saturating_add(1)))?;
         }
         rename(&self.path, &self.backup(1))?;
-        self.file = create_new(&self.path)?;
-        self.size = 0;
+        match create_new(&self.path) {
+            Ok(file) => {
+                self.file = file;
+                self.size = 0;
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => self.reopen(),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the open file is no longer the one at the path: another process has rotated it.
+    fn moved(&self) -> bool {
+        match (self.file.metadata(), fs::symlink_metadata(&self.path)) {
+            (Ok(open), Ok(named)) => (open.dev(), open.ino()) != (named.dev(), named.ino()),
+            // Nothing at the path, or no answer: rotating as usual reports what is wrong.
+            _ => false,
+        }
+    }
+
+    /// Opens the file now at the path, checked as any existing log file is, and appends to it.
+    fn reopen(&mut self) -> io::Result<()> {
+        let (file, size) = open_existing(&self.path, self.user).map_err(|error| io::Error::other(error.to_string()))?;
+        self.file = file;
+        self.size = size;
         Ok(())
     }
 
@@ -135,12 +166,21 @@ fn create_dirs(dir: &Path) -> Result<(), OpenError> {
 }
 
 /// Checks bitcoindtop's own directory: a real directory, not a symlink, owned by `user`, and only
-/// accessible to them.
+/// accessible to them. Opened first, without following a symlink, then checked and tightened on the
+/// open descriptor, so it can't be swapped for another between the check and the change.
 fn check_own_dir(dir: &Path, user: u32) -> Result<(), OpenError> {
-    let metadata = fs::symlink_metadata(dir).map_err(|error| OpenError::io(dir, "check the directory", error))?;
-    if metadata.file_type().is_symlink() {
-        return Err(OpenError::new(dir, OpenErrorKind::Symlink));
-    }
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = rustix::fs::open(dir, flags, Mode::empty()).map_err(|errno| {
+        // `O_NOFOLLOW` and `O_DIRECTORY` report a symlink or a file as generic errors; name them.
+        match fs::symlink_metadata(dir) {
+            Ok(metadata) if metadata.file_type().is_symlink() => OpenError::new(dir, OpenErrorKind::Symlink),
+            Ok(metadata) if !metadata.is_dir() => OpenError::new(dir, OpenErrorKind::NotADirectory),
+            _ => OpenError::io(dir, "check the directory", errno.into()),
+        }
+    })?;
+    let opened = File::from(opened);
+    let metadata = opened.metadata().map_err(|error| OpenError::io(dir, "check the directory", error))?;
     if !metadata.is_dir() {
         return Err(OpenError::new(dir, OpenErrorKind::NotADirectory));
     }
@@ -149,7 +189,7 @@ fn check_own_dir(dir: &Path, user: u32) -> Result<(), OpenError> {
     }
     if metadata.mode() & 0o077 != 0 {
         #[expect(clippy::disallowed_methods, reason = "log::file tightens its own directory")]
-        let tightened = fs::set_permissions(dir, Permissions::from_mode(DIR_MODE));
+        let tightened = opened.set_permissions(Permissions::from_mode(DIR_MODE));
         tightened.map_err(|error| OpenError::io(dir, "restrict the directory", error))?;
     }
     Ok(())
@@ -417,6 +457,28 @@ mod tests {
         fs::set_permissions(&logs, Permissions::from_mode(0o700)).unwrap();
         assert!(stopped);
         assert!(fs::metadata(&path).unwrap().len() <= 50);
+    }
+
+    /// Two bitcoindtops writing the same file: the second to rotate finds the first's new file and
+    /// appends to it, instead of rotating that one away too.
+    #[test]
+    fn rotated_by_another() {
+        let dir = TempDir::new("rotate-two");
+        let path = dir.path().join("x.log");
+        let mut first = LogFile::open_as(&path, None, me(), 25, 3).unwrap();
+        let mut second = LogFile::open_as(&path, None, me(), 25, 3).unwrap();
+        first.write_record("record 0\n").unwrap();
+        first.write_record("record 1\n").unwrap();
+        second.write_record("record 2\n").unwrap();
+        second.write_record("record 3\n").unwrap();
+        // The first rotates: its file, with all four records, becomes `.1`.
+        assert!(first.write_record("record 4\n").unwrap().is_none());
+        // The second's file is now `.1`: it moves to the first's new one.
+        assert!(second.write_record("record 5\n").unwrap().is_none());
+        assert_eq!(text(&path), "record 4\nrecord 5\n");
+        assert_eq!(text(&first.backup(1)), "record 0\nrecord 1\nrecord 2\nrecord 3\n");
+        assert!(!first.backup(2).exists());
+        assert_eq!(second.size, 18);
     }
 
     /// Rotation keeps the newest records in the file and at most the set number of backups.

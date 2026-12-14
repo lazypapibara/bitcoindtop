@@ -36,9 +36,15 @@ pub const MAX_TAG_CHARS: usize = 16;
 /// The shortest run of printable characters that counts as text.
 const MIN_RUN: usize = 4;
 
+/// The most hexadecimal digits of a coinbase script looked at: consensus allows 100 bytes.
+const SCRIPT_HEX_DIGITS: usize = 200;
+
 /// The pool that mined a block, from its coinbase script in hexadecimal; `?` if nothing readable.
+/// Past consensus's 100 bytes the script is cut, so a long one costs no more than a valid one.
 pub fn miner(coinbase_hex: &str) -> String {
-    let Some(raw) = decode_hex(coinbase_hex) else { return "?".to_owned() };
+    // A cut inside a character leaves text that isn't hexadecimal anyway.
+    let Some(hex) = coinbase_hex.get(..coinbase_hex.len().min(SCRIPT_HEX_DIGITS)) else { return "?".to_owned() };
+    let Some(raw) = decode_hex(hex) else { return "?".to_owned() };
     let runs: Vec<String> = raw
         .split(|byte| !(0x20..=0x7e).contains(byte))
         .filter(|run| run.len() >= MIN_RUN)
@@ -79,6 +85,17 @@ fn decode_hex(hex: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A script longer than consensus allows is read up to its 100th byte: a tag past it is lost,
+    /// one before it found.
+    #[test]
+    fn long_scripts_cut() {
+        let tag = |at: usize| format!("{}{}", "00".repeat(at), tag_hex(&[b"/Pool/"]));
+        assert_eq!(miner(&tag(90)), "Pool");
+        assert_eq!(miner(&format!("{}{}", tag(0), "00".repeat(5000))), "Pool");
+        assert_eq!(miner(&tag(100)), "?");
+        assert_eq!(miner(&format!("{}é", "0".repeat(199))), "?");
+    }
 
     /// Hexadecimal of the concatenated `parts`.
     fn tag_hex(parts: &[&[u8]]) -> String {
