@@ -164,6 +164,22 @@ pub fn read_file_to_secret_string(path: &Path, limit: u64) -> Result<Zeroizing<S
     }
 }
 
+/// The first `limit` bytes of the regular file at `path`, or all of it if shorter: cut, not refused,
+/// for a file only the start of which is wanted, such as a process's command line. Read into one
+/// buffer allocated for the whole limit up front, so growing it leaves no copy behind, and wiped
+/// when dropped, since the rest of a command line may hold a password.
+pub fn read_file_start(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>, FileError> {
+    let fail = |error| FileError { path: path.to_path_buf(), error };
+    let limit = limit.min(crate::limits::IN_MEMORY_BYTES);
+    let file = open_regular(path).map_err(fail)?;
+    let capacity = usize::try_from(limit).map_err(|_| fail(ReadError::TooLarge { limit }))?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
+    #[expect(clippy::disallowed_methods, reason = "bounded by take(), into a buffer that already holds it")]
+    let read = file.take(limit).read_to_end(&mut bytes);
+    read.map_err(|error| fail(ReadError::Io(error)))?;
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +212,21 @@ mod tests {
         ));
         write(b"rpcpassword=\xff\n");
         assert!(matches!(read_file_to_secret_string(&path, 100), Err(FileError { error: ReadError::NotUtf8, .. })));
+    }
+
+    /// The start of a file is cut at the limit rather than refused, and a shorter file is read
+    /// whole, into a buffer that never grew.
+    #[test]
+    fn file_start() {
+        let dir = crate::test_util::TempDir::new("io-start");
+        let path = dir.path().join("cmdline");
+        #[expect(clippy::disallowed_methods, reason = "the test writes the file to read")]
+        std::fs::write(&path, b"/usr/bin/bitcoind\0-rpcpassword=s3cret\0").unwrap();
+        let start = read_file_start(&path, 18).unwrap();
+        assert_eq!(start.as_slice(), b"/usr/bin/bitcoind\0");
+        assert_eq!(start.capacity(), 18);
+        assert_eq!(read_file_start(&path, 100).unwrap().as_slice(), b"/usr/bin/bitcoind\0-rpcpassword=s3cret\0");
+        assert!(read_file_start(dir.path(), 10).is_err());
     }
 
     /// One byte over the limit is refused.

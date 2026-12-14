@@ -241,6 +241,11 @@ pub fn parse_process_stat(text: &str) -> Option<ProcessStat> {
     })
 }
 
+/// The bytes of a `/proc/<pid>/cmdline` read: enough for a program name of
+/// [`crate::limits::COMMAND_BYTES`] and the separator after it, which shows where it ends.
+#[cfg(target_os = "linux")]
+const COMMAND_LINE_BYTES: u64 = crate::limits::COMMAND_BYTES as u64 + 1;
+
 /// The program of a `/proc/<pid>/cmdline`: its first argument, up to the first space, at most
 /// [`crate::limits::COMMAND_BYTES`]. The other arguments are never kept: they may hold passwords, and
 /// a program that rewrites its title puts them after a space. `None` for an empty one, such as a
@@ -439,8 +444,11 @@ impl Reader {
             .into_iter()
             .map(|(mut process, stat)| {
                 let path = format!("/proc/{}/cmdline", process.pid);
-                let line = crate::io::read_file(std::path::Path::new(&path), crate::limits::PROC_FILE_BYTES).ok();
-                process.command = line.as_deref().and_then(parse_cmdline).unwrap_or_else(|| format!("[{}]", stat.name));
+                // Only as much as the program's name can take, so the arguments after it, which may
+                // hold passwords, are rarely read at all; what is read is wiped.
+                let line = crate::io::read_file_start(std::path::Path::new(&path), COMMAND_LINE_BYTES).ok();
+                process.command =
+                    line.as_deref().and_then(|l| parse_cmdline(l)).unwrap_or_else(|| format!("[{}]", stat.name));
                 process
             })
             .collect();
