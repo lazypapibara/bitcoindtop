@@ -557,8 +557,8 @@ fn block_stat(_path: &std::path::Path) -> Option<String> {
 }
 
 /// Free and total bytes of the filesystem holding `path`. On a mount that no longer answers, such
-/// as a USB disk gone from a Pi, `statvfs` can block: the reader runs on its own thread, so the
-/// dashboard stays up, but the host's readings stand still until it returns.
+/// as a USB disk that was pulled out, `statvfs` can block: the reader runs on its own thread, so
+/// the dashboard stays up, but the host's readings stand still until it returns.
 #[cfg(target_os = "linux")]
 fn disk(path: &std::path::Path) -> Option<(u64, u64)> {
     let stats = rustix::fs::statvfs(path).ok()?;

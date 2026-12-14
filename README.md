@@ -27,7 +27,7 @@ Highlights:
 - **Bitcoin Core 31 or later only**, so every feature uses the newest RPCs
 - **Read-only by construction:** the RPC client refuses any method that isn't on a read-only allowlist
 - **Private:** the only external request, the BTC price, goes to an onion service over Tor, or to a source on your own network
-- **Light enough to leave running:** a static binary under 3 MB, about 4 MiB of memory, and about 1 % of one core on a quad-core ARM board ([resource use](#resource-use))
+- **Light enough to leave running:** a static binary under 3 MB, about 4 MiB of memory, and about 1 % of one core on a 1.8 GHz quad-core ARM ([resource use](#resource-use))
 - **Secure by construction:** no `unsafe` code, never runs other programs, never listens on a port, writes no file but its opt-in log, every input bounded and fuzzed
 - **Adaptive layout and btop-style graphics:** braille, block or tty symbols, gradients, themes from [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes), and colours read from your terminal, including over SSH and in tmux panes; panels share the window by what they hold; a pane of one or two rows still shows the node's state at a glance
 - **A debug log done properly:** off by default, complete when on, never containing credentials
@@ -36,7 +36,7 @@ Highlights:
 
 ## Installing
 
-Each [release](https://github.com/lazypapibara/bitcoindtop/releases) has a static binary for `x86_64` and one for `aarch64` (64-bit ARM, on a 64-bit system), with nothing else to install. On the node, with the release's version and the node's architecture:
+Each [release](https://github.com/lazypapibara/bitcoindtop/releases) has a static binary for `x86_64` and one for `aarch64` (64-bit ARM, with a 64-bit operating system), with nothing else to install. On the node, with the release's version and the node's architecture:
 
 ```sh
 v=0.8.1 arch=aarch64
@@ -157,7 +157,7 @@ The default theme, `terminal`, uses your terminal's own colours, so it matches w
 
 ## Resource use
 
-Measured on a quad-core ARM Cortex-A72 at the default intervals: a 2.7 MB binary, about 4 MiB resident, about 0.7 % of one core with the overview open in a 160×48 window and 1.4 % on the Mempool screen, and 15–17 ms to the first frame. bitcoindtop reads only what the screen shows, and draws a frame only when something on it changes.
+Measured on a 1.8 GHz quad-core ARM at the default intervals: a 2.7 MB binary, about 4 MiB resident, about 0.7 % of one core with the overview open in a 160×48 window and 1.4 % on the Mempool screen, and 15–17 ms to the first frame. bitcoindtop reads only what the screen shows, and draws a frame only when something on it changes.
 
 ## Security
 

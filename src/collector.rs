@@ -16,9 +16,9 @@
 //! | Per block | `getblockstats`, `getblock`, `getmininginfo`, `estimatesmartfee` ×4, the epoch's first header, and `getblockhash` at the old tip's height to tell a new block from a reorganisation | when the tip changes |
 //!
 //! The groups run one after another on one thread. A slow call delays the next group without losing
-//! its reading: `getblocktemplate` takes about 300 ms on a Raspberry Pi with a full mempool, and the
-//! history graphs take one sample per fast read, so a late sample is drawn late, not missed. The read
-//! timeouts and the 120 s deadline of each request bound a call that hangs.
+//! its reading: `getblocktemplate` takes about 300 ms on a 1.8 GHz quad-core ARM with a full
+//! mempool, and the history graphs take one sample per fast read, so a late sample is drawn late, not
+//! missed. The read timeouts and the 120 s deadline of each request bound a call that hangs.
 //!
 //! The values that feed the history graphs (traffic, mempool size, peer counts) are read whatever
 //! screen is shown, so the graphs have no gaps. Showing a screen reads what it needs at once instead
@@ -104,8 +104,8 @@ const BLOCKS_FAILURES: u32 = 3;
 /// How many of its turns the Blocks group then skips: about a minute at the default interval.
 const BLOCKS_BACKOFF: u32 = 30;
 
-/// How many older blocks the Blocks group reads at a time, in two batched calls: about 1.2 s of a
-/// Raspberry Pi's time (2.8 s for 24, measured with `examples/blocks`), so the fast group, which
+/// How many older blocks the Blocks group reads at a time, in two batched calls: about 1.2 s on a
+/// 1.8 GHz quad-core ARM (2.8 s for 24, measured with `examples/blocks`), so the fast group, which
 /// waits for it, is held up for little more than an interval.
 const BLOCKS_PER_READ: usize = 12;
 
