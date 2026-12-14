@@ -7,6 +7,8 @@
 use std::fs::File;
 use std::io::{self, Read};
 
+use zeroize::Zeroizing;
+
 /// The kernel's random source.
 const SOURCE: &str = "/dev/urandom";
 
@@ -22,11 +24,21 @@ pub fn u64() -> io::Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-/// `bytes` random bytes as lowercase hexadecimal, twice as many characters.
+/// `bytes` random bytes as lowercase hexadecimal, twice as many characters. The result may become a
+/// password, so the random bytes are wiped once used, and the text is built at its final size: a
+/// string that grew would leave unwiped copies of its first characters.
 pub fn hex(bytes: usize) -> io::Result<String> {
-    let mut buffer = vec![0; bytes];
+    /// The hexadecimal digits.
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut buffer = Zeroizing::new(vec![0; bytes]);
     fill(&mut buffer)?;
-    Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
+    let mut text = String::with_capacity(bytes.saturating_mul(2));
+    for byte in buffer.iter() {
+        for nibble in [byte >> 4, byte & 0x0f] {
+            text.extend(DIGITS.get(usize::from(nibble)).map(|&digit| char::from(digit)));
+        }
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -41,5 +53,7 @@ mod tests {
         assert_eq!(text.len(), 32);
         assert!(text.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_ne!(text, hex(16).unwrap());
+        assert_eq!(text.capacity(), text.len());
+        assert_eq!(hex(0).unwrap(), "");
     }
 }

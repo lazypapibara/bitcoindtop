@@ -74,11 +74,59 @@ pub fn write_request(out: &mut impl Write, request: &Request<'_>) -> Result<(), 
         }
         check_value(value, "a header value has control characters")?;
     }
-    let method = match request.method {
+    let text = build_request(request).map_err(HttpError::Io)?;
+    out.write_all(&text)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// Whether `request` has a `Content-Length` line.
+fn has_length(request: &Request<'_>) -> bool {
+    request.method == Method::Post || !request.body.is_empty()
+}
+
+/// The method's name on the request line.
+fn method_name(method: Method) -> &'static str {
+    match method {
         Method::Get => "GET",
         Method::Post => "POST",
-    };
-    let mut text = Zeroizing::new(Vec::with_capacity(request.body.len().saturating_add(256)));
+    }
+}
+
+/// The bytes [`build_request`] writes for `request`, counted saturating.
+fn request_len(request: &Request<'_>) -> usize {
+    /// The digits of `n` in decimal.
+    fn digits(mut n: usize) -> usize {
+        let mut count = 1_usize;
+        while n >= 10 {
+            n /= 10;
+            count = count.saturating_add(1);
+        }
+        count
+    }
+    let fixed = [
+        method_name(request.method).len(),
+        " ".len(),
+        request.path.len(),
+        " HTTP/1.1\r\nHost: ".len(),
+        request.host.len(),
+        "\r\nUser-Agent: ".len(),
+        USER_AGENT.len(),
+        "\r\nConnection: close\r\n".len(),
+        "\r\n".len(),
+        request.body.len(),
+    ];
+    let headers = request.headers.iter().map(|(name, value)| name.len().saturating_add(value.len()).saturating_add(4));
+    let length = has_length(request).then(|| "Content-Length: \r\n".len().saturating_add(digits(request.body.len())));
+    fixed.into_iter().chain(headers).chain(length).fold(0, usize::saturating_add)
+}
+
+/// The whole request in a buffer that is wiped when dropped, allocated at its exact length first: a
+/// buffer that grew would leave a copy of the `Authorization` header behind, unwiped.
+fn build_request(request: &Request<'_>) -> io::Result<Zeroizing<Vec<u8>>> {
+    let method = method_name(request.method);
+    let mut text = Zeroizing::new(Vec::with_capacity(request_len(request)));
+    let reserved = text.capacity();
     let head = (|| -> io::Result<()> {
         write!(
             text,
@@ -88,16 +136,15 @@ pub fn write_request(out: &mut impl Write, request: &Request<'_>) -> Result<(), 
         for (name, value) in request.headers {
             write!(text, "{name}: {value}\r\n")?;
         }
-        if request.method == Method::Post || !request.body.is_empty() {
+        if has_length(request) {
             write!(text, "Content-Length: {}\r\n", request.body.len())?;
         }
         text.write_all(b"\r\n")?;
         text.write_all(request.body)
     })();
-    head.map_err(HttpError::Io)?;
-    out.write_all(&text)?;
-    out.flush()?;
-    Ok(())
+    head?;
+    debug_assert_eq!(text.capacity(), reserved, "the request buffer grew");
+    Ok(text)
 }
 
 /// Checks that a value for the request head has no control characters other than tab; `problem`
@@ -508,6 +555,31 @@ mod tests {
             "POST / HTTP/1.1\r\nHost: 127.0.0.1:8332\r\nUser-Agent: bitcoindtop\r\nConnection: close\r\n\
              Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
         );
+    }
+
+    /// The request buffer is allocated at the request's exact length, so it never grows and leaves
+    /// no unwiped copy of the credentials: with a cookie's header, a long one, and bodies whose
+    /// length has one, two or several digits.
+    #[test]
+    fn request_buffer_never_grows() {
+        let cookie = format!("Basic {}", "A".repeat(100));
+        let long = format!("Basic {}", "B".repeat(512));
+        for header in [cookie.as_str(), long.as_str()] {
+            for body in [&b""[..], b"{}", &[b'x'; 65], &[b'y'; 12_345]] {
+                for method in [Method::Get, Method::Post] {
+                    let request = Request {
+                        method,
+                        host: "127.0.0.1:8332",
+                        path: "/",
+                        headers: &[("Content-Type", "application/json"), ("Authorization", header)],
+                        body,
+                    };
+                    let text = build_request(&request).unwrap();
+                    assert_eq!(text.len(), request_len(&request), "{method:?} {}", body.len());
+                    assert_eq!(text.capacity(), text.len(), "{method:?} {}", body.len());
+                }
+            }
+        }
     }
 
     /// Nothing in a request can add a line to it.

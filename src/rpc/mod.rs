@@ -431,16 +431,29 @@ fn timeout_for(methods: &[&str]) -> Duration {
     }
 }
 
+/// The scheme before the credentials in the `Authorization` header.
+const BASIC: &str = "Basic ";
+
 /// `Basic …` for `user` and `password`, registered with the logger with its parts, the password
 /// exactly as given: for the whole session if `lasting`, as configured credentials are, otherwise as
 /// a cookie's.
 fn basic_header(user: &str, password: &str, lasting: bool) -> Secret {
     let register = if lasting { crate::log::register_lasting_secret } else { crate::log::register_secret };
-    let credentials = Zeroizing::new(format!("{user}:{password}"));
+    // Each built at its final size in a buffer wiped when dropped: a `format!` grows its string as
+    // it writes, leaving unwiped copies of the part written so far.
+    let mut credentials =
+        Zeroizing::new(String::with_capacity(user.len().saturating_add(password.len()).saturating_add(1)));
+    credentials.push_str(user);
+    credentials.push(':');
+    credentials.push_str(password);
     let token = base64::encode(credentials.as_bytes());
-    let header = Secret::new(format!("Basic {}", token.as_str()));
+    let mut header = Zeroizing::new(String::with_capacity(token.len().saturating_add(BASIC.len())));
+    header.push_str(BASIC);
+    header.push_str(&token);
+    // Moved, not copied, into the secret; the empty string left behind has nothing to wipe.
+    let header = Secret::new(std::mem::take(&mut *header));
     register(&header);
-    register(&Secret::new(token.to_string()));
+    register(&Secret::new(token.as_str().to_owned()));
     register(&Secret::new(password.to_owned()));
     header
 }
