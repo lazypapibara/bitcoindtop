@@ -17,8 +17,8 @@
 //!
 //! The groups run one after another on one thread. A slow call delays the next group without losing
 //! its reading: `getblocktemplate` takes about 300 ms on a 1.8 GHz quad-core ARM with a full
-//! mempool, and the history graphs take one sample per fast read, so a late sample is drawn late, not
-//! missed. The read timeouts and the 120 s deadline of each request bound a call that hangs.
+//! mempool, and the history graphs take one sample per fast read, so a late sample is drawn late,
+//! not missed. The read timeouts and the 120 s deadline of each request bound a call that hangs.
 //!
 //! The values that feed the history graphs (traffic, mempool size, peer counts) are read whatever
 //! screen is shown, so the graphs have no gaps. Showing a screen reads what it needs at once instead
