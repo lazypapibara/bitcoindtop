@@ -27,7 +27,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::app::{App, WidthKey};
+use super::app::{App, Screen, WidthKey};
 use super::common::{
     Ctx, FRAME, PEER_TRAFFIC, dot, fg, fit, kv, l, network_color, network_name, none, points, put, rows, steady, v,
     whole,
@@ -41,7 +41,7 @@ use crate::rpc::types::PeerInfo;
 use crate::{format, sanitize};
 
 /// Where the widest address the table has needed is kept, so its column doesn't jump about.
-const ADDRESS_WIDTH: WidthKey = WidthKey { screen: "peers", panel: 0, full: false };
+const ADDRESS_WIDTH: WidthKey = WidthKey { screen: Screen::Peers, panel: 0, full: false };
 /// The fewest rows the table gets: a heading and two peers, in their panel.
 const TABLE: u16 = 5;
 /// The width of the detail beside the table in the wide layout, with room to spare.
@@ -69,7 +69,7 @@ const MESSAGES: usize = 5;
 /// Draws the Peers screen into `area`.
 pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols: Symbols, now: u64) {
     // The peers' ages and last sends and receives count seconds.
-    app.ticking.set(true);
+    app.view.ticking.set(true);
     let ctx = Ctx { app, theme, styles: theme.styles(), symbols, now };
     let sorted = app.sorted_peers();
     let selected = app.selected_row(&sorted);
@@ -77,7 +77,7 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols
     let wide = width == Width::Wide && area.height >= WIDE_ROWS;
     // Where the detail stands beside the table, `Enter` has nothing to open.
     let beside = wide && !app.peers.extended;
-    app.peers_beside.set(beside);
+    app.view.peers_beside.set(beside);
     if app.peers.detail && !beside {
         let peer = selected.and_then(|row| sorted.get(row)).copied();
         detail(frame, area, &ctx, peer, true);
@@ -539,7 +539,7 @@ fn cell(ctx: &Ctx<'_>, col: Col, peer: &PeerInfo, width: usize) -> Vec<Span<'sta
 /// minutes at the default interval, as [`SPARK`]
 /// cells on the peers' common scale, so rows compare; the newest on the right.
 fn sparkline(ctx: &Ctx<'_>, id: u64) -> Vec<Span<'static>> {
-    let Some(traffic) = list(ctx).and_then(|list| list.traffic(id)) else { return Vec::new() };
+    let Some(traffic) = ctx.app.histories.traffic(id) else { return Vec::new() };
     // Two points a cell, as the trail draws them, a point for each reading: the peers are read
     // every two intervals, so the graph moves on at each read.
     let every = 2;
@@ -552,7 +552,7 @@ fn sparkline(ctx: &Ctx<'_>, id: u64) -> Vec<Span<'static>> {
 /// The table of peers in `sorted` order, the selected row marked and kept in view.
 fn table(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, sorted: &[&PeerInfo], selected: Option<usize>) {
     let sort = format!("sort: {}", ctx.app.peers.sort.name());
-    let hints: Vec<(&str, &str)> = if area.width >= 80 && !ctx.app.peers_beside.get() {
+    let hints: Vec<(&str, &str)> = if area.width >= 80 && !ctx.app.view.peers_beside.get() {
         vec![("s", sort.as_str()), ("Enter", "detail")]
     } else {
         vec![("s", sort.as_str())]
@@ -881,7 +881,7 @@ fn extended(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, sorted: &[&PeerInf
     let room = usize::from(inner.width).saturating_sub(1 + ID);
     let widths: Vec<usize> = EXTENDED.iter().map(|c| c.width(ctx, sorted)).collect();
     let limit = scroll_limit(&widths, room);
-    ctx.app.peers_scroll.set(limit);
+    ctx.app.view.peers_scroll.set(limit);
     let first = ctx.app.peers.column.min(limit);
     let shown: Vec<(Ext, usize)> = extended_columns(&widths, first, room)
         .into_iter()
@@ -1052,7 +1052,7 @@ fn traffic(ctx: &Ctx<'_>, peer: &PeerInfo, width: usize, rows: usize) -> Vec<Lin
     let message_rows = if messages.is_empty() { 0 } else { messages.len() + 2 };
     let (graph_rows, show_messages) =
         if left >= message_rows + 4 { (left - message_rows, message_rows > 0) } else { (left, false) };
-    if let Some(history) = list(ctx).and_then(|list| list.traffic(peer.id)) {
+    if let Some(history) = ctx.app.histories.traffic(peer.id) {
         let down = points(ctx, history.received(), 2, width * 2);
         let up = points(ctx, history.sent(), 2, width * 2);
         let top = peak(&down).max(peak(&up));

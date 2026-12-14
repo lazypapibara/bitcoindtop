@@ -493,6 +493,10 @@ mod tests {
         fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
             Ok(())
         }
+
+        fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     /// A fake connector: records which purposes were asked for and hands out one fake stream.

@@ -290,6 +290,7 @@ fn intervals(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
 type Cell = fn(&Summary, Option<&Summary>, u64) -> String;
 
 /// A column of the table.
+#[derive(Clone, Copy)]
 struct Column {
     /// The heading.
     heading: &'static str,
@@ -300,6 +301,13 @@ struct Column {
     level: u8,
     /// Each block's cell.
     cell: Cell,
+    /// Whether it is the hash's, which takes the columns left over and shows more of the hash.
+    hash: bool,
+}
+
+/// A column other than the hash's.
+const fn column(heading: &'static str, width: usize, level: u8, cell: Cell) -> Column {
+    Column { heading, width, level, cell, hash: false }
 }
 
 /// The level of the merged percentiles' column.
@@ -311,11 +319,17 @@ fn percentile(b: &Summary, i: usize) -> u64 {
 }
 
 /// Every column, in order, the miner apart.
-fn all_columns() -> Vec<Column> {
-    let c = |heading, width, level, cell: Cell| Column { heading, width, level, cell };
-    vec![
+const COLUMNS: &[Column] = {
+    use column as c;
+    &[
         c("Height", 8, 0, |b, _, _| format::count(b.stats.height)),
-        c("Hash", HASH, 5, |b, _, _| format!("…{}", last(&sanitize::for_screen(&b.stats.blockhash), 6))),
+        Column {
+            heading: "Hash",
+            width: HASH,
+            level: 5,
+            cell: |b, _, _| format!("…{}", last(&sanitize::for_screen(&b.stats.blockhash), 6)),
+            hash: true,
+        },
         c("Age", 7, 0, |b, _, now| format::age(now.saturating_sub(b.stats.time) as f64)),
         c("Int", 5, 9, |b, p, _| {
             p.map_or_else(|| "–".to_owned(), |p| format::age(b.stats.time.saturating_sub(p.stats.time) as f64))
@@ -340,7 +354,7 @@ fn all_columns() -> Vec<Column> {
         c("Fees", 8, 11, |b, _, _| format!("{:.4}", b.stats.totalfee as f64 / 1e8)),
         c("Reward", 8, 1, |b, _, _| format!("{:.4}", b.stats.subsidy.saturating_add(b.stats.totalfee) as f64 / 1e8)),
     ]
-}
+};
 
 /// Whether a column of `level` shows once the levels up to `dropped` have gone. The merged
 /// percentiles show once the three single ones (6) have gone, and go last.
@@ -358,13 +372,12 @@ const LAST: u8 = 12;
 /// The columns that fit in `width` beside the miner's: the optional ones go in the order of their
 /// level.
 fn fitting(width: usize) -> Vec<Column> {
-    let all = all_columns();
     let fits = |dropped: u8| {
-        let used: usize = all.iter().filter(|c| keep(c.level, dropped)).map(|c| c.width).sum();
+        let used: usize = COLUMNS.iter().filter(|c| keep(c.level, dropped)).map(|c| c.width).sum();
         used + 1 + MINER <= width
     };
     let dropped = (0..=LAST).find(|&dropped| fits(dropped)).unwrap_or(LAST);
-    all.into_iter().filter(|c| keep(c.level, dropped)).collect()
+    COLUMNS.iter().filter(|c| keep(c.level, dropped)).copied().collect()
 }
 
 /// The hash column's width, its gap included, where the columns are tight: its last six digits.
@@ -398,7 +411,7 @@ pub(super) fn table_with(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, hints
     let mut columns = fitting(width);
     // Once the miners' names show whole, the hash takes the columns left, up to all of it.
     let spare = width.saturating_sub(columns.iter().map(|c| c.width).sum::<usize>() + 1 + MINER_FULL);
-    let hash = columns.iter_mut().find(|c| c.heading == "Hash").map(|c| {
+    let hash = columns.iter_mut().find(|c| c.hash).map(|c| {
         c.width = (c.width + spare).min(HASH_FULL);
         c.width
     });
@@ -413,7 +426,7 @@ pub(super) fn table_with(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, hints
         let mut text: String = columns
             .iter()
             .map(|c| {
-                let cell = if c.heading == "Hash" && hash > Some(HASH) {
+                let cell = if c.hash && hash > Some(HASH) {
                     hash_cell(&b.stats.blockhash, c.width)
                 } else {
                     (c.cell)(b, parent, ctx.now)

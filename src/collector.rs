@@ -16,9 +16,9 @@
 //! | Per block | `getblockstats`, `getblock`, `getmininginfo`, `estimatesmartfee` ×4, the epoch's first header, and `getblockhash` at the old tip's height to tell a new block from a reorganisation | when the tip changes |
 //!
 //! The groups run one after another on one thread. A slow call delays the next group without losing
-//! its reading: `getblocktemplate` takes about 300 ms on a Raspberry Pi with a full mempool, and the
-//! history graphs take one sample per fast read, so a late sample is drawn late, not missed. The read
-//! timeouts and the 120 s deadline of each request bound a call that hangs.
+//! its reading: `getblocktemplate` takes about 300 ms on a 1.8 GHz quad-core ARM with a full
+//! mempool, and the history graphs take one sample per fast read, so a late sample is drawn late,
+//! not missed. The read timeouts and the 120 s deadline of each request bound a call that hangs.
 //!
 //! The values that feed the history graphs (traffic, mempool size, peer counts) are read whatever
 //! screen is shown, so the graphs have no gaps. Showing a screen reads what it needs at once instead
@@ -50,12 +50,11 @@ use crate::model::blocks;
 use crate::model::chain::{self, Epoch};
 use crate::model::events::{self, Events, Kind, Moved, Watch};
 use crate::model::fees;
-use crate::model::history::History;
 use crate::model::miner;
 use crate::model::node::{self, Details, Latency, PrivateBroadcast};
 use crate::model::peers::{self, PeerList, PeerSummary};
 use crate::model::projected;
-use crate::model::rates::{SyncRate, TrafficRate};
+use crate::model::rates::SyncRate;
 use crate::rpc::types::{
     BlockStats, BlockchainInfo, EstimateSmartFee, FeeRatePoint, GetAddrmanInfo, GetBlock, GetBlockHash, GetBlockHeader,
     GetBlockStats, GetBlockTemplate, GetBlockchainInfo, GetChainTips, GetIndexInfo, GetMempoolFeeRateDiagram,
@@ -105,8 +104,8 @@ const BLOCKS_FAILURES: u32 = 3;
 /// How many of its turns the Blocks group then skips: about a minute at the default interval.
 const BLOCKS_BACKOFF: u32 = 30;
 
-/// How many older blocks the Blocks group reads at a time, in two batched calls: about 1.2 s of a
-/// Raspberry Pi's time (2.8 s for 24, measured with `examples/blocks`), so the fast group, which
+/// How many older blocks the Blocks group reads at a time, in two batched calls: about 1.2 s on a
+/// 1.8 GHz quad-core ARM (2.8 s for 24, measured with `examples/blocks`), so the fast group, which
 /// waits for it, is held up for little more than an interval.
 const BLOCKS_PER_READ: usize = 12;
 
@@ -122,25 +121,19 @@ pub struct Traffic {
     pub received: u64,
     /// Bytes sent since the node started.
     pub sent: u64,
-    /// Bytes per second received and sent, once two readings are apart.
-    pub rates: Option<(f64, f64)>,
 }
 
-/// The session histories the graphs draw, one sample per fast read.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Histories {
-    /// Bytes per second received.
-    pub download: History,
-    /// Bytes per second sent.
-    pub upload: History,
-    /// Transactions in the mempool.
-    pub mempool_txs: History,
-    /// Connected peers.
-    pub peers: History,
-    /// The mempool's virtual size, bytes.
-    pub mempool_vbytes: History,
-    /// The mempool's minimum fee, sat/vB.
-    pub min_fee: History,
+/// When the values the history graphs follow were last read, seconds on the session clock. Every
+/// update carries the latest values, whichever read sent it; the UI adds a point to a graph only
+/// for a reading newer than the last it took.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReadAt {
+    /// `getmempoolinfo`.
+    pub mempool: Option<f64>,
+    /// `getnettotals`.
+    pub totals: Option<f64>,
+    /// `getnetworkinfo`.
+    pub network: Option<f64>,
 }
 
 /// Everything the overview shows from the node, as last read.
@@ -154,7 +147,7 @@ pub struct Overview {
     pub network: Option<NetworkInfo>,
     /// The peers, summarised.
     pub peers: Option<PeerSummary>,
-    /// The peers one by one, with their traffic, the address manager and the bans. Shared,
+    /// The peers one by one, the address manager and the bans. Shared,
     /// since every update carries it.
     pub peer_list: Arc<PeerList>,
     /// What happened, found by comparing reads and in the node's log, oldest first. Shared,
@@ -164,7 +157,7 @@ pub struct Overview {
     pub node_log: NodeLog,
     /// The last lines of the node's log, oldest first, at most [`NODE_LOG_LINES_KEPT`], each cut at
     /// [`NODE_LOG_LINE_KEPT_BYTES`]; addresses masked under `--hide-addresses`. Shared.
-    pub log_lines: Arc<VecDeque<Box<str>>>,
+    pub log_lines: Arc<VecDeque<crate::nodelog::LogLine>>,
     /// Traffic totals and rates.
     pub traffic: Option<Traffic>,
     /// The mempool's fee-rate diagram, best chunks first. Shared.
@@ -187,8 +180,8 @@ pub struct Overview {
     pub epoch: Option<Epoch>,
     /// During the initial download: blocks per second and the seconds left, once measured.
     pub sync: Option<(f64, Option<f64>)>,
-    /// The histories.
-    pub histories: Histories,
+    /// When the mempool, the traffic totals and the network info were last read.
+    pub read_at: ReadAt,
     /// The next block as `getblocktemplate` proposes it, while the Mempool screen is open.
     pub template: Option<fees::BlockProjection>,
     /// When the fast group last succeeded, seconds since 1970.
@@ -280,14 +273,14 @@ pub struct Collector<R> {
     rpc: R,
     /// What has been read.
     overview: Overview,
-    /// Turns traffic counters into rates.
-    traffic: TrafficRate,
     /// Turns heights and progress into a sync speed.
     sync: SyncRate,
     /// When each group is due next: fast, peers, heavy, template, blocks, addresses, node, node log.
     due: [Duration; 8],
-    /// When each group last ran, in the same order.
-    ran: [Option<Duration>; 8],
+    /// Each group's last read, in the same order: when, and what it covered, as [`Group::reads`]
+    /// gives it for the screen it was made on. None before the first, and once what it read was
+    /// dropped.
+    last: [Option<(Duration, u8)>; 8],
     /// The screen shown.
     screen: Screen,
     /// The tip whose per-block values have been read.
@@ -323,10 +316,9 @@ impl<R: Rpc> Collector<R> {
         Self {
             rpc,
             overview: Overview::default(),
-            traffic: TrafficRate::default(),
             sync: SyncRate::default(),
             due: [Duration::ZERO; 8],
-            ran: [None; 8],
+            last: [None; 8],
             screen: Screen::default(),
             tip: None,
             tip_block: None,
@@ -400,20 +392,22 @@ impl<R: Rpc> Collector<R> {
         &self.overview
     }
 
-    /// Shows `screen` from `now`. A group that reads something there the screen left didn't is
-    /// read at the next step; one that reads the same, at once only if that is now older than its
-    /// period on the new screen. So moving from screen to screen doesn't read everything each time.
+    /// Shows `screen` from `now`. A group whose last read covered everything the screen needs is
+    /// read again once that read is as old as its period on the new screen, at once if it already
+    /// is; one that never read, dropped what it read, or reads more here, at the next step. So
+    /// moving from screen to screen, or back within a period, doesn't read everything each time.
     pub fn show(&mut self, screen: Screen, now: Duration) {
         if screen == self.screen {
             return;
         }
-        let left = std::mem::replace(&mut self.screen, screen);
+        self.screen = screen;
         for (i, group, every) in self.groups() {
-            let (Some(due), Some(&ran)) = (self.due.get_mut(i), self.ran.get(i)) else { continue };
-            if group.reads(screen) & !group.reads(left) != 0 {
-                *due = now;
-            } else if let Some(ran) = ran {
-                *due = (*due).min(ran.saturating_add(every));
+            let (Some(due), Some(&last)) = (self.due.get_mut(i), self.last.get(i)) else { continue };
+            let wanted = group.reads(screen);
+            match last {
+                Some((at, covered)) if wanted & !covered == 0 => *due = (*due).min(at.saturating_add(every)),
+                _ if wanted != 0 => *due = now,
+                _ => {}
             }
         }
     }
@@ -448,7 +442,7 @@ impl<R: Rpc> Collector<R> {
             if due > now || (group == Group::NodeLog && self.log.is_none()) {
                 continue;
             }
-            read |= match group {
+            let did = match group {
                 Group::Fast => {
                     self.fast(now, unix);
                     true
@@ -464,13 +458,19 @@ impl<R: Rpc> Collector<R> {
                 Group::Node => self.node(),
                 Group::NodeLog => self.node_log(now, unix),
             };
+            read |= did;
+            if let Some(last) = self.last.get_mut(i) {
+                if did {
+                    *last = Some((now, group.reads(self.screen)));
+                } else if group == Group::Template {
+                    // Off its screen the template is dropped, not kept: nothing read is left.
+                    *last = None;
+                }
+            }
             if let Some(slot) = self.due.get_mut(i) {
                 // On the next whole multiple of its period on the session clock: the rhythm doesn't
                 // drift, and groups at the same period read together with the host's reader.
                 *slot = crate::time::next_tick(now, every);
-            }
-            if let Some(ran) = self.ran.get_mut(i) {
-                *ran = Some(now);
             }
         }
         read
@@ -502,23 +502,15 @@ impl<R: Rpc> Collector<R> {
             Ok(mempool) => {
                 let found = self.watch.mempool(&mempool);
                 self.record(unix, found);
-                let at = now.as_secs_f64();
-                self.overview.histories.mempool_txs.push(at, mempool.size as f64);
-                self.overview.histories.mempool_vbytes.push(at, mempool.bytes as f64);
-                self.overview.histories.min_fee.push(at, mempool.mempoolminfee * 1e5);
+                self.overview.read_at.mempool = Some(now.as_secs_f64());
                 self.overview.mempool = Some(mempool);
             }
             Err(error) => self.failed("getmempoolinfo", &error),
         }
         match self.rpc.request(&GetNetTotals) {
             Ok(totals) => {
-                self.traffic.add(now.as_secs_f64(), totals.totalbytesrecv, totals.totalbytessent);
-                let rates = self.traffic.rates();
-                let (down, up) = rates.unwrap_or((0.0, 0.0));
-                self.overview.histories.download.push(now.as_secs_f64(), down);
-                self.overview.histories.upload.push(now.as_secs_f64(), up);
-                self.overview.traffic =
-                    Some(Traffic { received: totals.totalbytesrecv, sent: totals.totalbytessent, rates });
+                self.overview.read_at.totals = Some(now.as_secs_f64());
+                self.overview.traffic = Some(Traffic { received: totals.totalbytesrecv, sent: totals.totalbytessent });
             }
             Err(error) => self.failed("getnettotals", &error),
         }
@@ -549,9 +541,10 @@ impl<R: Rpc> Collector<R> {
                 self.record(unix, found);
             }
             self.tip = Some(hash);
-            // A new block changes the mempool: read the diagram at once.
-            if let Some(heavy) = self.due.get_mut(2) {
-                *heavy = now;
+            // A new block changes the mempool and the next block: read the diagram and the
+            // template at once; off the Mempool screen that drops the template, now out of date.
+            for group in self.due.get_mut(2..=3).into_iter().flatten() {
+                *group = now;
             }
         } else if self.tip_block.as_deref() != Some(hash.as_str()) && self.tip_reads < TIP_READS {
             // The tip's block couldn't be read when it came: once more.
@@ -667,7 +660,7 @@ impl<R: Rpc> Collector<R> {
                 self.mask_warnings(&mut network.warnings);
                 let found = self.watch.network(&network);
                 self.record(unix, found);
-                self.overview.histories.peers.push(now.as_secs_f64(), f64::from(network.connections));
+                self.overview.read_at.network = Some(now.as_secs_f64());
                 self.overview.network = Some(network);
             }
             Err(error) => self.failed("getnetworkinfo", &error),
@@ -772,7 +765,7 @@ impl<R: Rpc> Collector<R> {
                 if kept.len() >= NODE_LOG_LINES_KEPT {
                     kept.pop_front();
                 }
-                kept.push_back(events::bounded_to(&shown, NODE_LOG_LINE_KEPT_BYTES));
+                kept.push_back(crate::nodelog::LogLine::new(events::bounded_to(&shown, NODE_LOG_LINE_KEPT_BYTES)));
             }
             let parsed = crate::nodelog::parse(line);
             if let Some((severity, text)) = crate::nodelog::classify(&parsed) {
@@ -1121,779 +1114,4 @@ fn fetch_prices(
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_in_result, reason = "the test double fails the test on a poisoned lock")]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
-
-    use super::*;
-    use crate::rpc::sim::SimulatedNode;
-    use crate::rpc::types::Call;
-
-    /// A node that counts every call by method.
-    struct Counting {
-        /// The simulated node answering.
-        node: SimulatedNode,
-        /// Calls so far, by method.
-        calls: Calls,
-        /// The largest batch answered; larger ones fail, as one past the answer's limit would.
-        batch_limit: usize,
-        /// A method that fails, as on a busy node.
-        fail: Option<&'static str>,
-        /// Whether `getblockstats` answers for another block, as when the tip moves between calls.
-        other_stats: bool,
-        /// Whether `getblockchaininfo` says the initial download is under way.
-        initial_download: bool,
-    }
-
-    impl Rpc for Counting {
-        /// Counts, then asks the simulated node.
-        fn request<C: Call>(&self, call: &C) -> Result<C::Response, RpcError> {
-            *self.calls.lock().unwrap().entry(C::METHOD).or_default() += 1;
-            if self.fail == Some(C::METHOD) {
-                return Err(RpcError::Malformed("busy"));
-            }
-            let mut value = self.node.answer(C::METHOD, &call.params())?;
-            if self.other_stats && C::METHOD == "getblockstats" {
-                value["blockhash"] = serde_json::Value::from("0".repeat(64));
-            }
-            if self.initial_download && C::METHOD == "getblockchaininfo" {
-                value["initialblockdownload"] = serde_json::Value::from(true);
-            }
-            crate::rpc::decode::<C>(value)
-        }
-
-        /// Counts each call of the batch.
-        fn request_batch<C: Call>(&self, calls: &[C]) -> Result<Vec<Result<C::Response, RpcError>>, RpcError> {
-            *self.calls.lock().unwrap().entry(C::METHOD).or_default() += u64::try_from(calls.len()).unwrap();
-            if calls.len() > self.batch_limit {
-                return Err(RpcError::Malformed("the answer is too large"));
-            }
-            self.node.request_batch(calls)
-        }
-    }
-
-    /// Calls by method.
-    type Calls = Arc<Mutex<BTreeMap<&'static str, u64>>>;
-
-    /// A collector on a simulated node whose clock the test moves; the call counts.
-    fn collector() -> (Collector<Counting>, Arc<AtomicU64>, Calls) {
-        let start = 1_800_000_000;
-        let clock = Arc::new(AtomicU64::new(start + 3 * 3600));
-        let read = Arc::clone(&clock);
-        let node = SimulatedNode::new(start, Arc::new(move || read.load(Ordering::SeqCst)));
-        let calls = Arc::new(Mutex::new(BTreeMap::new()));
-        let rpc = Counting {
-            node,
-            calls: Arc::clone(&calls),
-            batch_limit: usize::MAX,
-            fail: None,
-            other_stats: false,
-            initial_download: false,
-        };
-        (Collector::new(rpc), clock, calls)
-    }
-
-    /// Runs `collector` second by second for `seconds`, moving the node's clock along.
-    fn run(collector: &mut Collector<Counting>, clock: &AtomicU64, from: u64, seconds: u64) {
-        for s in from..from + seconds {
-            clock.fetch_add(1, Ordering::SeqCst);
-            collector.step(Duration::from_secs(s), clock.load(Ordering::SeqCst));
-        }
-    }
-
-    /// The first step reads everything the overview needs.
-    #[test]
-    fn first_read() {
-        let (mut collector, clock, _) = collector();
-        assert!(collector.step(Duration::ZERO, clock.load(Ordering::SeqCst)));
-        let overview = collector.overview();
-        assert!(overview.chain.is_some() && overview.mempool.is_some() && overview.network.is_some());
-        assert!(overview.peers.is_some() && !overview.diagram.is_empty());
-        assert!(overview.last_block.as_ref().is_some_and(|block| !block.miner.is_empty()));
-        assert!(overview.estimates.iter().any(Option::is_some) && overview.epoch.is_some());
-        assert_eq!(overview.updated, Some(clock.load(Ordering::SeqCst)));
-        assert!(!overview.failing);
-        assert_eq!(overview.failures, 0);
-    }
-
-    /// The price thread ends as soon as its stop channel closes, between two fetches, rather than
-    /// sleeping out the five minutes with its credentials.
-    #[test]
-    fn price_thread_stops() {
-        let route = crate::price::Route::Local {
-            endpoint: crate::net::addr::parse_host_port("127.0.0.1:1").unwrap(),
-            path: "/api/v1/prices".to_owned(),
-        };
-        let (updates, received) = std::sync::mpsc::sync_channel(1);
-        let (stop, stopped) = std::sync::mpsc::channel();
-        let (done, ended) = std::sync::mpsc::channel();
-        spawn_price(route, updates, stopped, done).unwrap();
-        assert!(matches!(received.recv_timeout(Duration::from_secs(10)), Ok(Update::Price(Err(_)))));
-        assert_eq!(ended.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "still running");
-        drop(stop);
-        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Err(RecvTimeoutError::Disconnected));
-        // Nothing runs when the route is off, and that is said at once.
-        let (updates, _received) = std::sync::mpsc::sync_channel(1);
-        let (_stop, stopped) = std::sync::mpsc::channel();
-        let (done, ended) = std::sync::mpsc::channel();
-        spawn_price(crate::price::Route::Off(crate::price::OffReason::Disabled), updates, stopped, done).unwrap();
-        assert_eq!(ended.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
-    }
-
-    /// A new tip whose block can't be read when it comes, or whose statistics are of another block,
-    /// is read again on the next polls until it is.
-    #[test]
-    fn tip_read_again() {
-        let height = |c: &Collector<Counting>| c.overview().chain.as_ref().map(|chain| chain.blocks);
-        let last = |c: &Collector<Counting>| c.overview().last_block.as_ref().map(|block| block.stats.height);
-        for (fail, other_stats) in [(Some("getblockstats"), false), (Some("getblock"), false), (None, true)] {
-            let (mut collector, clock, _) = collector();
-            run(&mut collector, &clock, 0, 1);
-            assert_eq!(last(&collector), height(&collector));
-            collector.rpc.fail = fail;
-            collector.rpc.other_stats = other_stats;
-            let first = height(&collector);
-            let mut s = 1;
-            while height(&collector) == first && s < 3600 {
-                run(&mut collector, &clock, s, 1);
-                s += 1;
-            }
-            assert!(s < 3600, "no block in an hour");
-            run(&mut collector, &clock, s, 1);
-            assert_eq!(last(&collector), first, "{fail:?}");
-            collector.rpc.fail = None;
-            collector.rpc.other_stats = false;
-            run(&mut collector, &clock, s + 1, 4);
-            assert_eq!(last(&collector), height(&collector), "{fail:?}");
-            assert!(collector.overview().last_block.as_ref().is_some_and(|block| !block.miner.is_empty()));
-        }
-    }
-
-    /// A tip's block that can never be read, as with a method the node doesn't allow, is tried a
-    /// few times a block, not on every poll.
-    #[test]
-    fn tip_reads_bounded() {
-        for fail in ["getblockstats", "getblock"] {
-            let (mut collector, clock, _) = collector();
-            collector.rpc.fail = Some(fail);
-            let first = collector.overview().chain.as_ref().map_or(0, |chain| chain.blocks);
-            run(&mut collector, &clock, 0, 3600);
-            let blocks = collector.overview().chain.as_ref().map_or(0, |chain| chain.blocks) - first;
-            let failures = collector.overview().failures;
-            assert!(
-                blocks > 0 && failures <= u64::from(TIP_READS) * (blocks + 1),
-                "{fail}: {failures} in {blocks} blocks"
-            );
-        }
-    }
-
-    /// A new tip is timed when it is read, but not the one found by the first read, nor one reached
-    /// during the initial download, which leaves none timed.
-    #[test]
-    fn new_block_timed() {
-        let (mut collector, clock, _) = collector();
-        run(&mut collector, &clock, 0, 1);
-        assert_eq!(collector.overview().new_block_at, None);
-        let first = collector.overview().chain.as_ref().map(|c| c.blocks);
-        let mut s = 1;
-        while collector.overview().chain.as_ref().map(|c| c.blocks) == first && s < 3600 {
-            run(&mut collector, &clock, s, 1);
-            s += 1;
-        }
-        assert!(s < 3600, "no block in an hour");
-        assert_eq!(collector.overview().new_block_at, Some(clock.load(Ordering::SeqCst)));
-        run(&mut collector, &clock, s, 30);
-        assert!(collector.overview().new_block_at < Some(clock.load(Ordering::SeqCst)));
-        collector.rpc.initial_download = true;
-        let timed = collector.overview().chain.as_ref().map(|c| c.blocks);
-        let mut s = s + 30;
-        let end = s + 3600;
-        while collector.overview().chain.as_ref().map(|c| c.blocks) == timed && s < end {
-            run(&mut collector, &clock, s, 1);
-            s += 1;
-        }
-        assert!(s < end, "no block in an hour");
-        assert_eq!(collector.overview().new_block_at, None);
-    }
-
-    /// In steady state on the overview, fewer calls a minute than the original's 672 (5
-    /// calls every half second, 6 every 5 s), and the per-block reads only once per new block.
-    #[test]
-    fn calls_per_minute() {
-        let (mut collector, clock, calls) = collector();
-        run(&mut collector, &clock, 0, 600);
-        let calls = calls.lock().unwrap();
-        let total: u64 = calls.values().sum();
-        assert!(total / 10 < 672, "{calls:?}");
-        assert_eq!(calls.get("getblockchaininfo"), Some(&300));
-        assert_eq!(calls.get("getnetworkinfo"), Some(&150));
-        // Every 30 s on the overview, and at once on a new block.
-        assert!(calls.get("getmempoolfeeratediagram").is_some_and(|&n| (20..=24).contains(&n)), "{calls:?}");
-        // One block per simulated ten minutes or so, plus the first read, and once the dozen older
-        // blocks the overview's recent blocks show.
-        let older = BLOCKS_PER_READ as u64;
-        let blocks = calls.get("getblockstats").copied().unwrap_or(0);
-        assert!((older + 1..=older + 4).contains(&blocks), "{calls:?}");
-        assert_eq!(calls.get("estimatesmartfee"), Some(&((blocks - older) * 4)));
-    }
-
-    /// Screens that don't show peers or the diagram don't read them; showing one reads at once.
-    #[test]
-    fn only_what_is_shown() {
-        let (mut collector, clock, calls) = collector();
-        collector.show(Screen::Blocks, Duration::ZERO);
-        run(&mut collector, &clock, 0, 60);
-        {
-            let calls = calls.lock().unwrap();
-            assert_eq!(calls.get("getpeerinfo"), None);
-            assert_eq!(calls.get("getmempoolfeeratediagram"), None);
-            // The histories are fed whatever the screen.
-            assert_eq!(calls.get("getnetworkinfo"), Some(&15));
-        }
-        collector.show(Screen::Peers, Duration::from_millis(60_500));
-        assert!(collector.next_due() <= Duration::from_millis(60_500));
-        collector.step(Duration::from_millis(60_500), clock.load(Ordering::SeqCst));
-        assert_eq!(calls.lock().unwrap().get("getpeerinfo"), Some(&1));
-        assert_eq!(collector.overview().histories.peers.len(), 16);
-    }
-
-    /// The Node screen reads its calls on opening and every 30 s, and nothing else does; a node
-    /// without private broadcast says so, and that isn't counted as a failure.
-    #[test]
-    fn node_screen() {
-        let (mut collector, clock, calls) = collector();
-        run(&mut collector, &clock, 0, 60);
-        assert_eq!(calls.lock().unwrap().get("uptime"), None);
-        assert_eq!(collector.overview().node, Details::default());
-        collector.show(Screen::Node, Duration::from_secs(60));
-        run(&mut collector, &clock, 60, 60);
-        {
-            let calls = calls.lock().unwrap();
-            for method in ["uptime", "getindexinfo", "getchaintips", "getprivatebroadcastinfo"] {
-                assert_eq!(calls.get(method), Some(&2), "{method}: {calls:?}");
-            }
-            assert_eq!(calls.get("getaddrmaninfo"), Some(&1));
-            // The peers, for their count by network.
-            assert!(calls.get("getpeerinfo").is_some());
-        }
-        let overview = collector.overview();
-        assert_eq!(overview.failures, 0);
-        assert_eq!(overview.node.private_broadcast, PrivateBroadcast::Off);
-        assert!(overview.node.uptime.is_some_and(|s| s > 0));
-        assert_eq!(overview.node.indexes, Some(Vec::new()));
-        assert!(overview.node.tips.as_ref().is_some_and(|t| t.first().is_some_and(|t| t.status == "active")));
-        assert!(overview.latency.median_and_max().is_some());
-    }
-
-    /// The Peers screen reads the address manager and the bans on opening and every minute, and
-    /// follows each peer's traffic and the peers that come and go; other screens read neither list.
-    #[test]
-    fn peers_screen() {
-        let (mut collector, clock, calls) = collector();
-        collector.show(Screen::Peers, Duration::ZERO);
-        run(&mut collector, &clock, 0, 150);
-        {
-            let calls = calls.lock().unwrap();
-            assert_eq!((calls.get("getaddrmaninfo"), calls.get("listbanned")), (Some(&3), Some(&3)));
-        }
-        let list = Arc::clone(&collector.overview().peer_list);
-        assert!(list.addrman.as_ref().is_some_and(|counts| counts.contains_key("all_networks")));
-        assert_eq!(list.banned.map(|b| b.count), Some(1));
-        let first = list.peers().first().unwrap().id;
-        assert!(
-            list.traffic(first)
-                .is_some_and(|t| t.len() > 30 && t.received().series(1.0, 1000, 0.0).iter().all(|&r| r > 0.0))
-        );
-        // The simulated feeler connected and left at least once in two and a half minutes.
-        let feeler =
-            |connected: bool| {
-                collector.overview().events.iter().any(
-                    |e| matches!(e.kind, Kind::Peer(p) if p.connected == connected && p.connection_type == "feeler"),
-                )
-            };
-        assert!(feeler(true) && feeler(false));
-        collector.show(Screen::Overview, Duration::from_secs(150));
-        run(&mut collector, &clock, 150, 120);
-        let calls = calls.lock().unwrap();
-        assert_eq!((calls.get("getaddrmaninfo"), calls.get("listbanned")), (Some(&3), Some(&3)));
-    }
-
-    /// A new screen reads at once only what it needs and the screen left didn't read, or read
-    /// less often: moving through the screens doesn't read everything on every key.
-    #[test]
-    fn screen_switch_reads_what_is_new() {
-        let (mut collector, clock, calls) = collector();
-        run(&mut collector, &clock, 0, 11);
-        let count = |name: &str| calls.lock().unwrap().get(name).copied().unwrap_or(0);
-        let at = Duration::from_secs(11);
-        let unix = clock.load(Ordering::SeqCst);
-        let (chain, network, list) = (count("getblockchaininfo"), count("getnetworkinfo"), count("getpeerinfo"));
-        let diagram = count("getmempoolfeeratediagram");
-        assert_eq!(diagram, 1, "read at the start, every 30 s on the overview");
-        // The Peers screen adds the address manager; the peer list it shares was read at 8 s.
-        collector.show(Screen::Peers, at);
-        collector.step(at, unix);
-        assert_eq!(count("getaddrmaninfo"), 1);
-        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network, list));
-        // The Mempool screen adds the template, and reads the fee diagram every 5 s.
-        collector.show(Screen::Mempool, at);
-        collector.step(at, unix);
-        assert_eq!((count("getblocktemplate"), count("getmempoolfeeratediagram")), (1, diagram + 1));
-        // Back on the overview: the peer list again, which the Mempool screen didn't read, with the
-        // network info read in the same group.
-        collector.show(Screen::Overview, at);
-        collector.step(at, unix);
-        assert_eq!((count("getnetworkinfo"), count("getpeerinfo")), (network + 1, list + 1));
-        // The chain, read on every screen, kept its rhythm throughout.
-        assert_eq!(count("getblockchaininfo"), chain);
-        assert_eq!(count("getblocktemplate"), 1);
-    }
-
-    /// Straight from the overview to the Mempool screen, which reads the fee diagram every 5 s
-    /// rather than 30: one read longer ago than that is read again at once.
-    #[test]
-    fn shorter_period_reads_at_once() {
-        let (mut collector, clock, calls) = collector();
-        run(&mut collector, &clock, 0, 11);
-        let count = |name: &str| calls.lock().unwrap().get(name).copied().unwrap_or(0);
-        assert_eq!(count("getmempoolfeeratediagram"), 1);
-        collector.show(Screen::Mempool, Duration::from_secs(11));
-        collector.step(Duration::from_secs(11), clock.load(Ordering::SeqCst));
-        assert_eq!(count("getmempoolfeeratediagram"), 2);
-    }
-
-    /// The interval can be changed, within its bounds; the next reads fall on the new interval's
-    /// ticks, and changing it again and again makes no extra calls.
-    #[test]
-    fn interval() {
-        let (mut collector, clock, calls) = collector();
-        collector.set_interval(Duration::from_millis(500), Duration::ZERO);
-        let unix = clock.load(Ordering::SeqCst);
-        for tick in 0..20 {
-            collector.step(Duration::from_millis(tick * 500), unix);
-        }
-        assert_eq!(calls.lock().unwrap().get("getblockchaininfo"), Some(&20));
-        collector.set_interval(Duration::from_secs(60), Duration::from_secs(10));
-        assert_eq!(collector.next_due(), Duration::from_secs(10));
-        collector.step(Duration::from_secs(10), unix);
-        // The fast group next reads at 20 s; the template group, idle on this screen, wakes at 15 s.
-        assert_eq!(collector.due[0], Duration::from_secs(20));
-        assert_eq!(collector.next_due(), Duration::from_secs(15));
-        assert_eq!(clamp_interval(Duration::from_secs(60)), MAX_INTERVAL);
-        assert_eq!(clamp_interval(Duration::ZERO), MIN_INTERVAL);
-        // Pressed back and forth between two reads: no read until the tick of the interval left.
-        let before = calls.lock().unwrap().get("getblockchaininfo").copied();
-        for (i, ms) in [3000, 2500, 3000, 2500, 2000].into_iter().enumerate() {
-            let now = Duration::from_millis(11_000 + 100 * i as u64);
-            collector.set_interval(Duration::from_millis(ms), now);
-            collector.step(now, unix);
-        }
-        assert_eq!(calls.lock().unwrap().get("getblockchaininfo").copied(), before);
-        assert_eq!(collector.due[0], Duration::from_secs(12));
-        assert_eq!(collector.due[1], Duration::from_secs(12));
-    }
-
-    /// The Mempool screen reads the template on opening and every 15 s; other screens don't read it.
-    #[test]
-    fn template_only_on_its_screen() {
-        let (mut collector, clock, calls) = collector();
-        collector.show(Screen::Mempool, Duration::ZERO);
-        run(&mut collector, &clock, 0, 61);
-        assert!(collector.overview().template.as_ref().is_some_and(|t| t.vbytes > 0));
-        assert_eq!(calls.lock().unwrap().get("getblocktemplate"), Some(&5));
-        collector.show(Screen::Overview, Duration::from_secs(62));
-        run(&mut collector, &clock, 62, 60);
-        assert_eq!(calls.lock().unwrap().get("getblocktemplate"), Some(&5));
-        // Dropped on leaving, and a group with nothing to read sends nothing.
-        assert!(collector.overview().template.is_none());
-        collector.show(Screen::Peers, Duration::from_secs(130));
-        collector.step(Duration::from_secs(130), clock.load(Ordering::SeqCst));
-        collector.due[0] = Duration::from_secs(999);
-        collector.due[1] = Duration::from_secs(999);
-        collector.due[2] = Duration::from_secs(140);
-        collector.due[3] = Duration::from_secs(140);
-        assert!(!collector.step(Duration::from_secs(140), clock.load(Ordering::SeqCst)));
-    }
-
-    /// No screen calls a method the README's short `rpcwhitelist` leaves out: one that starts to must
-    /// leave [`crate::rpc::NOT_CALLED_YET`].
-    #[test]
-    fn calls_only_methods_in_use() {
-        for screen in Screen::ALL {
-            let (mut collector, clock, calls) = collector();
-            collector.show(screen, Duration::ZERO);
-            run(&mut collector, &clock, 0, 61);
-            let calls = calls.lock().unwrap();
-            assert!(!calls.is_empty());
-            for method in calls.keys() {
-                assert!(!crate::rpc::NOT_CALLED_YET.contains(method), "{method} on {screen:?}");
-            }
-        }
-    }
-
-    /// The Blocks screen fills the recent blocks in batches, each read once, as one chain; the
-    /// overview reads the dozen its recent blocks show, other screens only the tips they saw, and a
-    /// new tip goes on top.
-    #[test]
-    fn recent_blocks() {
-        let (mut collector, clock, calls) = collector();
-        run(&mut collector, &clock, 0, 10);
-        assert_eq!(collector.overview().blocks.blocks().len(), 1 + BLOCKS_PER_READ);
-        collector.show(Screen::Blocks, Duration::from_secs(10));
-        run(&mut collector, &clock, 10, 30);
-        let held = collector.overview().blocks.blocks().to_vec();
-        assert_eq!(held.len(), blocks::RECENT);
-        assert!(held.windows(2).all(|pair| matches!(pair, [child, parent]
-            if child.previous.as_deref() == Some(parent.stats.blockhash.as_str())
-                && child.stats.height == parent.stats.height + 1)));
-        assert!(held.iter().all(|block| !block.miner.is_empty()));
-        {
-            let calls = calls.lock().unwrap();
-            // The tip once, then the 143 below it once each, in batches of 12.
-            assert_eq!(calls.get("getblockstats"), Some(&(blocks::RECENT as u64)));
-            assert_eq!(calls.get("getblock"), Some(&(blocks::RECENT as u64)));
-        }
-        // A new block goes on top; nothing older is read again.
-        let tip = held[0].stats.height;
-        run(&mut collector, &clock, 40, 20 * 60);
-        let now = collector.overview().blocks.blocks();
-        assert!(now[0].stats.height > tip && now.len() == blocks::RECENT);
-        let grown = now[0].stats.height - tip;
-        assert_eq!(calls.lock().unwrap().get("getblockstats"), Some(&(blocks::RECENT as u64 + grown)));
-    }
-
-    /// Batches that fail are halved until they pass, and the blocks still arrive; a node that keeps
-    /// failing is left alone for a while.
-    #[test]
-    fn failing_batches() {
-        let (mut halved, clock, _) = collector();
-        halved.rpc.batch_limit = 3;
-        halved.show(Screen::Blocks, Duration::ZERO);
-        run(&mut halved, &clock, 0, 300);
-        assert_eq!(halved.overview().blocks.blocks().len(), blocks::RECENT);
-
-        let (mut failing, clock, calls) = collector();
-        failing.rpc.batch_limit = 0;
-        failing.show(Screen::Node, Duration::ZERO);
-        run(&mut failing, &clock, 0, 10);
-        failing.show(Screen::Blocks, Duration::from_secs(10));
-        run(&mut failing, &clock, 10, 60);
-        // Batches of 12, 6 and 3 failed, then a pause of 30 turns.
-        assert_eq!(calls.lock().unwrap().get("getblockstats"), Some(&(1 + 12 + 6 + 3)));
-    }
-
-    /// Updates wait for the UI up to the bound, then are dropped; a closed UI stops the sender.
-    #[test]
-    fn updates_are_bounded() {
-        let (updates, received) = std::sync::mpsc::sync_channel(UPDATES_QUEUED);
-        for _ in 0..UPDATES_QUEUED * 3 {
-            assert!(deliver(&updates, Update::Price(Err(String::new()))));
-        }
-        assert_eq!(received.try_iter().count(), UPDATES_QUEUED);
-        drop(received);
-        assert!(!deliver(&updates, Update::Price(Err(String::new()))));
-    }
-
-    /// Traffic rates and histories build up second by second.
-    #[test]
-    fn histories() {
-        let (mut collector, clock, _) = collector();
-        run(&mut collector, &clock, 0, 20);
-        let overview = collector.overview();
-        assert_eq!(overview.histories.download.len(), 10);
-        assert_eq!(overview.histories.mempool_txs.len(), 10);
-        assert!(overview.traffic.is_some_and(|t| t.rates.is_some()));
-    }
-
-    /// New blocks are events with their miner and fees, the first read finds none, and the Events
-    /// screen reads the peers so their comings and goings are events too.
-    #[test]
-    fn events() {
-        let (mut collector, clock, calls) = collector();
-        collector.show(Screen::Events, Duration::ZERO);
-        run(&mut collector, &clock, 0, 1800);
-        let events = &collector.overview().events;
-        let blocks: Vec<&Kind> = events.iter().map(|e| &e.kind).filter(|k| matches!(k, Kind::Block { .. })).collect();
-        assert!(!blocks.is_empty(), "{events:?}");
-        assert!(blocks.iter().all(|k| matches!(k, Kind::Block { facts: Some(f), .. } if !f.miner.is_empty())));
-        assert!(!events.iter().any(|e| matches!(e.kind, Kind::Reorg { .. })));
-        assert!(events.iter().any(|e| matches!(e.kind, Kind::Peer(_))));
-        // One getblockhash per new block, to check the old tip is still on the chain.
-        let calls = calls.lock().unwrap();
-        assert_eq!(calls.get("getblockhash").copied(), Some(blocks.len() as u64 + 1), "{calls:?}");
-    }
-
-    /// A simulated node whose blocks from a height on have other hashes than it first said, as after
-    /// a reorganisation.
-    struct Forked {
-        /// The node.
-        node: SimulatedNode,
-        /// The first height replaced; `u64::MAX` for none.
-        from: Arc<AtomicU64>,
-    }
-
-    impl Rpc for Forked {
-        /// Answers `getblockhash` from the other branch at or above the fork.
-        fn request<C: Call>(&self, call: &C) -> Result<C::Response, RpcError> {
-            let height = call.params().get(0).and_then(serde_json::Value::as_u64);
-            if C::METHOD == "getblockhash" && height.is_some_and(|h| h >= self.from.load(Ordering::SeqCst)) {
-                return crate::rpc::decode::<C>(serde_json::json!("ff".repeat(32)));
-            }
-            self.node.request(call)
-        }
-
-        /// Each call on its own.
-        fn request_batch<C: Call>(&self, calls: &[C]) -> Result<Vec<Result<C::Response, RpcError>>, RpcError> {
-            Ok(calls.iter().map(|call| self.request(call)).collect())
-        }
-    }
-
-    /// A new tip that doesn't follow the old one is a reorganisation, as deep as the node says.
-    #[test]
-    fn reorganisation() {
-        let start = 1_800_000_000;
-        let clock = Arc::new(AtomicU64::new(start + 3 * 3600));
-        let read = Arc::clone(&clock);
-        let node = SimulatedNode::new(start, Arc::new(move || read.load(Ordering::SeqCst)));
-        let from = Arc::new(AtomicU64::new(u64::MAX));
-        let mut collector = Collector::new(Forked { node, from: Arc::clone(&from) });
-        collector.show(Screen::Blocks, Duration::ZERO);
-        let tip = |c: &Collector<Forked>| c.overview().chain.as_ref().map_or(0, |chain| chain.blocks);
-        let mut second = 0;
-        let mut step = |c: &mut Collector<Forked>| {
-            clock.fetch_add(1, Ordering::SeqCst);
-            c.step(Duration::from_secs(second), clock.load(Ordering::SeqCst));
-            second += 1;
-        };
-        for _ in 0..120 {
-            step(&mut collector);
-        }
-        let old = tip(&collector);
-        from.store(old - 1, Ordering::SeqCst);
-        while tip(&collector) == old {
-            step(&mut collector);
-        }
-        let reorgs: Vec<&Kind> =
-            collector.overview().events.iter().map(|e| &e.kind).filter(|k| matches!(k, Kind::Reorg { .. })).collect();
-        assert_eq!(reorgs, [&Kind::Reorg { tip: old + 1, replaced: Some((2, old - 1)) }]);
-    }
-
-    /// A simulated node whose chain and network warnings name addresses once `warn` is set.
-    struct Warned(SimulatedNode, Arc<std::sync::atomic::AtomicBool>);
-
-    impl Rpc for Warned {
-        /// The node's answers, with warnings added to `getblockchaininfo` and `getnetworkinfo`.
-        fn request<C: Call>(&self, call: &C) -> Result<C::Response, RpcError> {
-            let mut answer = self.0.answer(C::METHOD, &call.params())?;
-            let warns = C::METHOD == "getblockchaininfo" || C::METHOD == "getnetworkinfo";
-            if warns && self.1.load(Ordering::SeqCst) {
-                answer["warnings"] = serde_json::json!(["peer:203.0.113.7:8333 misbehaves", "from:[2001:db8::1]:8333"]);
-            }
-            crate::rpc::decode::<C>(answer)
-        }
-
-        /// Each call on its own.
-        fn request_batch<C: Call>(&self, calls: &[C]) -> Result<Vec<Result<C::Response, RpcError>>, RpcError> {
-            Ok(calls.iter().map(|call| self.request(call)).collect())
-        }
-    }
-
-    /// The node's warnings are masked once when read under `--hide-addresses`, both where the
-    /// overview holds them and in their events; without it they are kept as sent.
-    #[test]
-    fn warnings_are_masked_when_read() {
-        for hide in [true, false] {
-            let start = 1_800_000_000;
-            let clock = Arc::new(AtomicU64::new(start + 3 * 3600));
-            let read = Arc::clone(&clock);
-            let node = SimulatedNode::new(start, Arc::new(move || read.load(Ordering::SeqCst)));
-            let warn = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let mut collector = Collector::new(Warned(node, Arc::clone(&warn)));
-            if hide {
-                collector.hide_addresses();
-            }
-            // The warnings appear after the first reads, as events do only for a change.
-            for s in 0..10 {
-                warn.store(s >= 5, Ordering::SeqCst);
-                collector.step(Duration::from_secs(s), clock.fetch_add(1, Ordering::SeqCst));
-            }
-            let overview = collector.overview();
-            let chain = &overview.chain.as_ref().unwrap().warnings;
-            let network = &overview.network.as_ref().unwrap().warnings;
-            let events: Vec<&str> = overview
-                .events
-                .iter()
-                .filter_map(|e| match &e.kind {
-                    Kind::Warning { text, .. } => Some(&**text),
-                    _ => None,
-                })
-                .collect();
-            assert!(!events.is_empty());
-            let all = chain.iter().map(String::as_str).chain(network.iter().map(String::as_str)).chain(events);
-            for text in all {
-                let leaks = text.contains("203.0.113") || text.contains("2001:db8");
-                assert_eq!(leaks, !hide, "{text}");
-            }
-            if hide {
-                assert_eq!(chain, &["peer:(hidden) misbehaves", "from:(hidden)"]);
-            }
-        }
-    }
-
-    /// A simulated node whose log is at `path`.
-    struct Logged {
-        /// The node.
-        node: SimulatedNode,
-        /// Where `getrpcinfo` says the log is.
-        path: String,
-    }
-
-    impl Rpc for Logged {
-        /// Answers `getrpcinfo` with the path, everything else from the node.
-        fn request<C: Call>(&self, call: &C) -> Result<C::Response, RpcError> {
-            if C::METHOD == "getrpcinfo" {
-                return crate::rpc::decode::<C>(serde_json::json!({"active_commands": [], "logpath": self.path}));
-            }
-            self.node.request(call)
-        }
-
-        /// Each call on its own.
-        fn request_batch<C: Call>(&self, calls: &[C]) -> Result<Vec<Result<C::Response, RpcError>>, RpcError> {
-            Ok(calls.iter().map(|call| self.request(call)).collect())
-        }
-    }
-
-    /// A collector reading the log at `path`, masking addresses if `hide`.
-    fn logged(path: &Path, hide: bool) -> (Collector<Logged>, Arc<AtomicU64>) {
-        logged_at(path, path, hide)
-    }
-
-    /// A collector expecting the log at `expected`, from a node that says it is at `given`.
-    fn logged_at(expected: &Path, given: &Path, hide: bool) -> (Collector<Logged>, Arc<AtomicU64>) {
-        let start = 1_800_000_000;
-        let clock = Arc::new(AtomicU64::new(start + 3 * 3600));
-        let read = Arc::clone(&clock);
-        let node = SimulatedNode::new(start, Arc::new(move || read.load(Ordering::SeqCst)));
-        let mut collector = Collector::new(Logged { node, path: given.to_string_lossy().into_owned() });
-        collector.read_node_log(expected.to_path_buf(), hide);
-        (collector, clock)
-    }
-
-    /// The node's log is found through getrpcinfo and read every second at this interval: its lines kept for the raw
-    /// tail, those worth it as events with their own time; addresses masked when asked.
-    #[test]
-    #[expect(clippy::disallowed_methods, reason = "the test writes the log the collector reads")]
-    fn node_log() {
-        use std::io::Write;
-        let dir = crate::test_util::TempDir::new("collector-log");
-        let path = dir.path().join("debug.log");
-        std::fs::write(&path, include_str!("../tests/fixtures/core/debug.log")).unwrap();
-        let (mut collector, clock) = logged(&path, true);
-        let steps = |c: &mut Collector<Logged>, from: u64, to: u64| {
-            for s in from..to {
-                clock.fetch_add(1, Ordering::SeqCst);
-                c.step(Duration::from_secs(s), clock.load(Ordering::SeqCst));
-            }
-        };
-        steps(&mut collector, 0, 2);
-        let overview = collector.overview();
-        assert_eq!(overview.node_log, NodeLog::Reading(path.clone()));
-        assert_eq!(overview.log_lines.len(), include_str!("../tests/fixtures/core/debug.log").lines().count());
-        let found: Vec<String> = overview
-            .events
-            .iter()
-            .filter(|e| e.kind.source() == events::Source::Log)
-            .map(|e| e.kind.to_string())
-            .collect();
-        assert!(found.contains(&"Couldn't listen: Cannot connect to (hidden)".to_owned()), "{found:?}");
-        assert!(overview.log_lines.iter().all(|l| !l.contains(".onion") && !l.contains("127.0.0.1")));
-        assert!(overview.events.iter().any(|e| e.time == 1_767_225_600 + 30 * 60));
-        // New lines arrive within a second.
-        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-        writeln!(file, "2026-01-01T01:00:00Z Shutdown done").unwrap();
-        steps(&mut collector, 2, 4);
-        assert!(collector.overview().events.iter().last().is_some_and(|e| e.kind.to_string() == "Node stopped"));
-        // A log that can't be read says why, and is tried again.
-        drop(dir);
-        let (mut missing, clock) = logged(&path, false);
-        missing.step(Duration::ZERO, clock.load(Ordering::SeqCst));
-        assert!(matches!(&missing.overview().node_log, NodeLog::Unreadable(p, _) if *p == path));
-    }
-
-    /// A first read longer than the raw tail keeps exactly its newest lines, in order, while events
-    /// come from every line; under `--hide-addresses` neither shows an address.
-    #[test]
-    #[expect(clippy::disallowed_methods, reason = "the test writes the log the collector reads")]
-    fn node_log_ring() {
-        const LINES: usize = NODE_LOG_LINES_KEPT + 50;
-        let dir = crate::test_util::TempDir::new("collector-log-ring");
-        let path = dir.path().join("debug.log");
-        let mut text = String::new();
-        for n in 0..LINES {
-            if n == 3 {
-                text.push_str("2026-01-01T00:00:03Z [error] Couldn't listen: Cannot connect to 203.0.113.7:8333\n");
-            } else {
-                text.push_str(&format!("2026-01-01T00:00:00Z line {n:03} from peer:198.51.100.{}\n", n % 250));
-            }
-        }
-        std::fs::write(&path, &text).unwrap();
-        for hide in [false, true] {
-            let (mut collector, clock) = logged(&path, hide);
-            collector.step(Duration::ZERO, clock.load(Ordering::SeqCst));
-            let overview = collector.overview();
-            let numbers: Vec<usize> = overview
-                .log_lines
-                .iter()
-                .map(|l| l.split_once(" line ").and_then(|(_, r)| r.get(..3)).unwrap().parse().unwrap())
-                .collect();
-            assert_eq!(numbers, (LINES - NODE_LOG_LINES_KEPT..LINES).collect::<Vec<_>>(), "hide {hide}");
-            let found: Vec<String> = overview
-                .events
-                .iter()
-                .filter(|e| e.kind.source() == events::Source::Log)
-                .map(|e| e.kind.to_string())
-                .collect();
-            let address = if hide { "(hidden)" } else { "203.0.113.7:8333" };
-            assert_eq!(found, [format!("Couldn't listen: Cannot connect to {address}")], "hide {hide}");
-            let leaks = overview.log_lines.iter().any(|l| l.contains("198.51.100") || l.contains("203.0.113"));
-            assert_eq!(leaks, !hide);
-        }
-    }
-
-    /// Only the log in the node's data directory is read, whatever path the node gives, and only if
-    /// it is a Core log: a node can't make bitcoindtop show another file.
-    #[test]
-    #[expect(clippy::disallowed_methods, reason = "the test writes the files the collector is offered")]
-    fn node_log_checked() {
-        let dir = crate::test_util::TempDir::new("collector-log-checked");
-        let log = dir.path().join("debug.log");
-        let other = dir.path().join("other.log");
-        std::fs::write(&log, include_str!("../tests/fixtures/core/debug.log")).unwrap();
-        std::fs::write(&other, "2026-01-01T00:00:00Z [error] planted\n").unwrap();
-        for given in [other.as_path(), Path::new("debug.log"), Path::new("/etc/hosts")] {
-            let (mut collector, clock) = logged_at(&log, given, false);
-            collector.step(Duration::ZERO, clock.load(Ordering::SeqCst));
-            let overview = collector.overview();
-            assert!(matches!(&overview.node_log, NodeLog::Unreadable(p, _) if p == given), "{given:?}");
-            assert!(overview.log_lines.is_empty());
-        }
-        // The expected path through a link is the same file.
-        let link = dir.path().join("link.log");
-        std::os::unix::fs::symlink(&log, &link).unwrap();
-        let (mut linked, clock) = logged_at(&log, &link, false);
-        linked.step(Duration::ZERO, clock.load(Ordering::SeqCst));
-        assert_eq!(linked.overview().node_log, NodeLog::Reading(log.clone()));
-        // A file without Core's times isn't its log.
-        let hosts = dir.path().join("hosts");
-        std::fs::write(&hosts, "127.0.0.1 localhost [error] Disk space\n").unwrap();
-        let (mut planted, clock) = logged(&hosts, false);
-        planted.step(Duration::ZERO, clock.load(Ordering::SeqCst));
-        let overview = planted.overview();
-        assert!(matches!(&overview.node_log, NodeLog::Unreadable(_, why) if why.contains("no time")));
-        assert!(
-            overview.log_lines.is_empty() && overview.events.iter().all(|e| e.kind.source() != events::Source::Log)
-        );
-    }
-}
+mod tests;

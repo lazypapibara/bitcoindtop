@@ -5,6 +5,7 @@ pub mod app;
 pub mod blocks;
 mod common;
 pub mod events;
+pub mod histories;
 pub mod layout;
 pub mod mempool;
 pub mod node;

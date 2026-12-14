@@ -105,6 +105,10 @@ impl Stream for FakeStream {
     fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
         Ok(())
     }
+
+    fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Connects to the fake node; anything but RPC is a test failure.

@@ -178,12 +178,44 @@ pub struct EventsView {
 /// What a kept width belongs to: a screen, one of its panels, and the panel's form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WidthKey {
-    /// The screen, by name.
-    pub screen: &'static str,
+    /// The screen.
+    pub screen: Screen,
     /// The panel, by its place among the screen's panels.
     pub panel: u8,
     /// Whether the panel is in its full or wide form.
     pub full: bool,
+}
+
+/// What drawing a frame finds and leaves for the keys and the next frame: how far a table can
+/// scroll, which layout a screen took, the widths panels have needed, whether the frame shows
+/// something that changes every second. Drawing takes the app as it is, so these are set through
+/// cells.
+#[derive(Debug, Default)]
+pub struct ViewState {
+    /// How far the extended peer view can scroll at the window's width, as it was last drawn: the
+    /// first column that still shows every column after it.
+    pub peers_scroll: Cell<usize>,
+    /// Whether the Peers screen, as it was last drawn, had the selected peer's detail beside the
+    /// table, where `Enter` has nothing to open.
+    pub peers_beside: Cell<bool>,
+    /// The widest each panel has needed since the window last changed size, so a value that
+    /// grows and shrinks by a character doesn't move the borders at every reading.
+    pub widths: RefCell<Vec<(WidthKey, u16)>>,
+    /// The window's size when [`ViewState::widths`] was last emptied.
+    pub widths_size: Cell<(u16, u16)>,
+    /// Whether the Events screen, as it was last drawn, had the detail beside the list, where
+    /// `Enter` and `Esc` have nothing to open or close.
+    pub events_beside: Cell<bool>,
+    /// Whether the Node screen, as it was last drawn, showed every panel, so `Enter` has nothing
+    /// to open.
+    pub node_all: Cell<bool>,
+    /// Whether the frame last drawn showed something that changes every second, such as an age
+    /// in seconds, so the next second needs a frame too; otherwise frames come with the data, a
+    /// key, a new minute or the data going stale.
+    pub ticking: Cell<bool>,
+    /// The overview's star as last laid out, painted again while what it was laid out for stays
+    /// the same.
+    pub(super) star: RefCell<Option<super::overview::star::Layout>>,
 }
 
 /// The state the screens are drawn from.
@@ -202,6 +234,8 @@ pub struct App {
     pub overview: Option<Box<Overview>>,
     /// The last reading of the host.
     pub system: Option<Box<Sample>>,
+    /// The node's histories and each peer's traffic, built from the readings as they arrive.
+    pub histories: super::histories::Histories,
     /// CPU usage, one sample per reading of the host.
     pub cpu: History,
     /// Bytes per second read from the data directory's disk, one sample per reading of the host.
@@ -235,36 +269,20 @@ pub struct App {
     pub events_view: EventsView,
     /// `--hide-addresses`: peer addresses are never drawn.
     pub hide_addresses: bool,
-    /// How far the extended peer view can scroll at the window's width, as it was last drawn: the
-    /// first column that still shows every column after it.
-    pub peers_scroll: Cell<usize>,
-    /// Whether the Peers screen, as it was last drawn, had the selected peer's detail beside the
-    /// table, where `Enter` has nothing to open.
-    pub peers_beside: Cell<bool>,
-    /// The widest each panel has needed since the window last changed size, so a value that
-    /// grows and shrinks by a character doesn't move the borders at every reading.
-    pub widths: RefCell<Vec<(WidthKey, u16)>>,
-    /// The window's size when [`App::widths`] was last emptied.
-    pub widths_size: Cell<(u16, u16)>,
-    /// Whether the Events screen, as it was last drawn, had the detail beside the list, where
-    /// `Enter` and `Esc` have nothing to open or close.
-    pub events_beside: Cell<bool>,
     /// Whether the Node screen's other panels, those that didn't fit, fill the screen (`Enter`).
     pub node_more: bool,
-    /// Whether the Node screen, as it was last drawn, showed every panel, so `Enter` has nothing
-    /// to open.
-    pub node_all: Cell<bool>,
-    /// Whether the frame last drawn showed something that changes every second, such as an age
-    /// in seconds, so the next second needs a frame too; otherwise frames come with the data, a
-    /// key, a new minute or the data going stale.
-    pub ticking: Cell<bool>,
+    /// What the last frame drawn found, for the keys and the next frame.
+    pub view: ViewState,
 }
 
 impl App {
     /// Takes in what a background thread read.
     pub fn apply(&mut self, update: Update) {
         match update {
-            Update::Overview(overview) => self.overview = Some(overview),
+            Update::Overview(overview) => {
+                self.histories.take(&overview);
+                self.overview = Some(overview);
+            }
             Update::System(sample) => {
                 if let Some((total, _)) = &sample.cpu {
                     self.cpu.push(sample.at, *total);
@@ -341,7 +359,7 @@ impl App {
                 self.peers.selected = id;
                 return Some(Action::Redraw);
             }
-            KeyCode::Enter if row.is_some() && !self.peers_beside.get() => {
+            KeyCode::Enter if row.is_some() && !self.view.peers_beside.get() => {
                 // Held by id, so the detail stays on this peer when a new ping moves its row.
                 self.peers.selected = row.and_then(|r| ids.get(r)).copied();
                 self.peers.detail = true;
@@ -360,13 +378,13 @@ impl App {
                 return Some(Action::Redraw);
             }
             KeyCode::Left | KeyCode::Char('h') if self.peers.extended && !self.peers.detail => {
-                let column = self.peers.column.min(self.peers_scroll.get());
+                let column = self.peers.column.min(self.view.peers_scroll.get());
                 self.peers.column = column.saturating_sub(1);
                 return Some(if column == 0 { Action::None } else { Action::Redraw });
             }
             KeyCode::Right | KeyCode::Char('l') if self.peers.extended && !self.peers.detail => {
-                let column = self.peers.column.min(self.peers_scroll.get());
-                self.peers.column = (column + 1).min(self.peers_scroll.get());
+                let column = self.peers.column.min(self.view.peers_scroll.get());
+                self.peers.column = (column + 1).min(self.view.peers_scroll.get());
                 return Some(if self.peers.column == column { Action::None } else { Action::Redraw });
             }
             _ => return None,
@@ -426,7 +444,7 @@ impl App {
                 view.detail = false;
                 return Some(Action::Redraw);
             }
-            KeyCode::Esc if view.detail && !self.events_beside.get() => {
+            KeyCode::Esc if view.detail && !self.view.events_beside.get() => {
                 view.detail = false;
                 return Some(Action::Redraw);
             }
@@ -457,11 +475,11 @@ impl App {
             KeyCode::PageDown => row.map(|r| (r + PAGE).min(last)),
             KeyCode::Home => row.map(|_| 0),
             KeyCode::End => row.map(|_| last),
-            KeyCode::Enter if row.is_some() && !self.events_beside.get() => {
+            KeyCode::Enter if row.is_some() && !self.view.events_beside.get() => {
                 self.events_view.detail = true;
                 return Some(Action::Redraw);
             }
-            KeyCode::Left | KeyCode::Backspace if self.events_view.detail && !self.events_beside.get() => {
+            KeyCode::Left | KeyCode::Backspace if self.events_view.detail && !self.view.events_beside.get() => {
                 self.events_view.detail = false;
                 return Some(Action::Redraw);
             }
@@ -511,7 +529,9 @@ impl App {
             {
                 action
             }
-            KeyCode::Enter if self.screen == Screen::Node && !self.help && !self.log_open && !self.node_all.get() => {
+            KeyCode::Enter
+                if self.screen == Screen::Node && !self.help && !self.log_open && !self.view.node_all.get() =>
+            {
                 self.node_more = !self.node_more;
                 Action::Redraw
             }
@@ -760,12 +780,12 @@ mod tests {
         app.key(press(KeyCode::Char('x')));
         assert!(app.peers.extended);
         assert_eq!(app.key(press(KeyCode::Right)), Action::None);
-        app.peers_scroll.set(2);
+        app.view.peers_scroll.set(2);
         app.key(press(KeyCode::Right));
         app.key(press(KeyCode::Char('l')));
         assert_eq!(app.key(press(KeyCode::Right)), Action::None);
         assert_eq!(app.peers.column, 2);
-        app.peers_scroll.set(1);
+        app.view.peers_scroll.set(1);
         app.key(press(KeyCode::Left));
         assert_eq!(app.peers.column, 0);
         app.key(press(KeyCode::Char('x')));

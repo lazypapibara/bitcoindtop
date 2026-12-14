@@ -15,6 +15,7 @@
 // Code reading outside input: no unchecked arithmetic.
 #![deny(clippy::arithmetic_side_effects)]
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
@@ -67,10 +68,12 @@ impl Tail {
             (Some(_), Err(_)) => false,
             (None, _) => true,
         };
+        let mut budget = NODE_LOG_READ_BYTES;
         if rotated {
-            // What the old file got before it was moved, then the new one from its start.
+            // What the old file got before it was moved, then the new one from its start, with
+            // what the old one left of this poll's bytes.
             if self.file.is_some() {
-                self.read(&mut lines)?;
+                budget = budget.saturating_sub(self.read(&mut lines, budget)?);
                 if self.unread()? {
                     return Ok(lines);
                 }
@@ -81,7 +84,7 @@ impl Tail {
                 return if lines.is_empty() { Err(error) } else { Ok(lines) };
             }
         }
-        self.read(&mut lines)?;
+        self.read(&mut lines, budget)?;
         Ok(lines)
     }
 
@@ -107,9 +110,10 @@ impl Tail {
         Ok(file.metadata()?.len() > self.position)
     }
 
-    /// Reads what the open file has past the position into `lines`.
-    fn read(&mut self, lines: &mut Vec<String>) -> io::Result<()> {
-        let Some((file, _)) = &mut self.file else { return Ok(()) };
+    /// Reads what the open file has past the position into `lines`, at most `budget` bytes; returns
+    /// how many it read.
+    fn read(&mut self, lines: &mut Vec<String>, budget: u64) -> io::Result<u64> {
+        let Some((file, _)) = &mut self.file else { return Ok(0) };
         let length = file.metadata()?.len();
         if length < self.position {
             // Truncated in place (copytruncate): read again from the start.
@@ -119,13 +123,14 @@ impl Tail {
             self.cut = false;
         }
         file.seek(SeekFrom::Start(self.position))?;
-        let chunk = crate::io::read_limited(file.take(NODE_LOG_READ_BYTES), NODE_LOG_READ_BYTES)
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        self.position = self.position.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        let chunk =
+            crate::io::read_limited(file.take(budget), budget).map_err(|error| io::Error::other(error.to_string()))?;
+        let read = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        self.position = self.position.saturating_add(read);
         for byte in chunk {
             self.byte(byte, lines);
         }
-        Ok(())
+        Ok(read)
     }
 
     /// Takes one byte of the file.
@@ -161,6 +166,39 @@ pub struct Line<'a> {
     pub level: Option<Severity>,
     /// The message, after the time and the bracketed prefixes.
     pub message: &'a str,
+}
+
+/// A line of the node's log as kept for the screens, with its time, read once when it is kept
+/// rather than at every frame that looks for lines near an event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    /// When it was written, as [`parse`] reads it.
+    pub time: Option<u64>,
+    /// The line.
+    pub text: Box<str>,
+}
+
+impl LogLine {
+    /// `text`, with its time.
+    pub fn new(text: Box<str>) -> Self {
+        Self { time: parse(&text).time, text }
+    }
+}
+
+impl From<String> for LogLine {
+    /// [`LogLine::new`].
+    fn from(text: String) -> Self {
+        Self::new(text.into())
+    }
+}
+
+impl std::ops::Deref for LogLine {
+    type Target = str;
+
+    /// The line.
+    fn deref(&self) -> &str {
+        &self.text
+    }
 }
 
 /// Splits `line`: an optional time as Core writes it (`2026-11-12T06:25:48Z`, with microseconds
@@ -355,6 +393,11 @@ pub fn mask(text: &str) -> String {
     /// Passes at most; each hides at least one address, and real lines need one or two.
     const PASSES: usize = 32;
     let mut current = mask_once(text);
+    // A pass that changes nothing would change nothing the next time either: most lines have no
+    // address, and stop here.
+    if current == text {
+        return current;
+    }
     for _ in 1..PASSES {
         let next = mask_once(&current);
         if next == current {
@@ -394,11 +437,16 @@ const ADDRESS_PIECES: usize = 9;
 /// as an IPv6 prefix does; or, past any `[` that opens it and any `.`, `:` or `]` that ends it, each
 /// longest run of its colon-separated pieces that is an address, from the left, as in
 /// `peer:203.0.113.7`, `203.0.113.7:8333:8333` or `203.0.113.7:203.0.113.8`.
-fn mask_word(word: &str) -> String {
+fn mask_word(word: &str) -> Cow<'_, str> {
+    // Every address has a dot or a colon, except an onion or I2P key without its suffix, 56 or 52
+    // characters: a word with neither, of another length, is most of a line and has none.
+    if !word.contains(['.', ':']) && !matches!(word.trim_start_matches('[').trim_end_matches(']').len(), 52 | 56) {
+        return Cow::Borrowed(word);
+    }
     let has_text = |text: &str| text.chars().any(|c| c.is_ascii_alphanumeric());
     // A word of colons alone, such as `::`, is punctuation, not the unspecified address.
     if has_text(word) && is_address(word) {
-        return HIDDEN.to_owned();
+        return Cow::Borrowed(HIDDEN);
     }
     let opened = word.find(|c| c != '[').unwrap_or(word.len());
     let (lead, rest) = word.split_at_checked(opened).unwrap_or(("", word));
@@ -428,7 +476,7 @@ fn mask_word(word: &str) -> String {
             }
         }
     }
-    format!("{lead}{}{tail}", out.join(":"))
+    Cow::Owned(format!("{lead}{}{tail}", out.join(":")))
 }
 
 /// Whether `word` is an address, with or without a port.
@@ -573,6 +621,11 @@ mod tests {
             assert_eq!(mask(&mask(line)), mask(line), "{line}");
         }
         assert_eq!(&*event_text("Cannot connect to 127.0.0.1:7656", false), "Cannot connect to 127.0.0.1:7656");
+        // Keys without their suffix, bracketed too, are found by their length; a line with no
+        // address comes back as it was.
+        assert_eq!(mask(&format!("[{}] {}", "c".repeat(52), "d".repeat(56))), "(hidden) (hidden)");
+        assert_eq!(mask(&"e".repeat(53)), "e".repeat(53));
+        assert_eq!(mask("UpdateTip: new best height=975537"), "UpdateTip: new best height=975537");
     }
 
     /// An address after a label and a colon, an IPv6 prefix, and an address with two ports are
@@ -715,6 +768,36 @@ mod tests {
         let mut new = std::fs::OpenOptions::new().write(true).truncate(true).open(&path).unwrap();
         writeln!(new, "after").unwrap();
         assert_eq!(tail.poll().unwrap(), ["after"]);
+    }
+
+    /// The poll that finishes a rotated file reads the new one only with the bytes left of its
+    /// limit: no poll reads more than that, across the two files.
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test writes the log it reads")]
+    fn rotation_keeps_the_poll_limit() {
+        let dir = TempDir::new("nodelog-rotation-limit");
+        let path = dir.path().join("debug.log");
+        std::fs::write(&path, "start\n").unwrap();
+        let mut tail = Tail::new(path.clone());
+        assert_eq!(tail.poll().unwrap(), ["start"]);
+        let line = format!("{}\n", "o".repeat(999));
+        let old_lines = usize::try_from(NODE_LOG_READ_BYTES * 3 / 2 / 1000).unwrap();
+        let mut old = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        io::Write::write_all(&mut old, line.repeat(old_lines).as_bytes()).unwrap();
+        std::fs::rename(&path, path.with_extension("1")).unwrap();
+        let new_lines = usize::try_from(NODE_LOG_READ_BYTES / 1000).unwrap();
+        std::fs::write(&path, line.replace('o', "n").repeat(new_lines)).unwrap();
+        // Lines of 1000 bytes: a poll within the limit gives at most this many.
+        let most = usize::try_from(NODE_LOG_READ_BYTES / 1000 + 1).unwrap();
+        let mut read = Vec::new();
+        for _ in 0..4 {
+            let lines = tail.poll().unwrap();
+            assert!(lines.len() <= most, "{} lines in one poll", lines.len());
+            read.extend(lines);
+        }
+        assert_eq!(read.len(), old_lines + new_lines);
+        assert!(read.iter().take(old_lines).all(|l| l.starts_with('o')));
+        assert!(read.iter().skip(old_lines).all(|l| l.starts_with('n')));
     }
 
     /// At the start only the end of a long file is read, from a whole line; a poll reads a bounded

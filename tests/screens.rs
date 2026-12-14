@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use bitcoindtop::collector::{Collector, Overview};
+use bitcoindtop::collector::{Collector, Overview, Update};
 use bitcoindtop::log::Level;
 use bitcoindtop::log::recent::Recent;
 use bitcoindtop::price;
@@ -66,13 +66,14 @@ fn live(screen: Screen) -> App {
     let node = SimulatedNode::new(start, Arc::new(move || read.load(Ordering::SeqCst)));
     let mut collector = Collector::new(node);
     collector.show(screen, Duration::ZERO);
+    let mut app = app(screen, false);
+    // Every reading reaches the app, as the collector sends it.
     for second in 0..300 {
         clock.fetch_add(1, Ordering::SeqCst);
         collector.step(Duration::from_secs(second), clock.load(Ordering::SeqCst));
+        app.apply(Update::Overview(Box::new(collector.overview().clone())));
     }
     let now = clock.load(Ordering::SeqCst);
-    let mut app = app(screen, false);
-    app.overview = Some(Box::new(collector.overview().clone()));
     app.now = now;
     let gib = 1024 * 1024 * 1024;
     app.system = Some(Box::new(Sample {
@@ -393,12 +394,12 @@ fn mempool_extremes() {
         m.mempoolminfee = f64::NAN;
         m.unbroadcastcount = u64::MAX;
     }
-    for value in [f64::MAX, f64::NAN, -1.0, f64::INFINITY] {
-        overview.histories.mempool_txs.push(0.0, value);
-        overview.histories.mempool_vbytes.push(0.0, value);
-        overview.histories.min_fee.push(0.0, value);
-    }
     overview.template = Some(Default::default());
+    for value in [f64::MAX, f64::NAN, -1.0, f64::INFINITY] {
+        app.histories.mempool_txs.push(0.0, value);
+        app.histories.mempool_vbytes.push(0.0, value);
+        app.histories.min_fee.push(0.0, value);
+    }
     for (width, height) in [(40, 12), (80, 24), (160, 48), (240, 67)] {
         render(&app, width, height);
     }
@@ -725,7 +726,7 @@ fn node_unreachable() {
 fn ticking_frames() {
     let ticks = |app: &App, width, height| {
         render(app, width, height);
-        app.ticking.get()
+        app.view.ticking.get()
     };
     let overview = live(Screen::Overview);
     assert!(!ticks(&overview, 160, 48) && !ticks(&overview, 80, 24));
@@ -765,7 +766,7 @@ fn new_block_lights_the_node() {
     app.overview.as_mut().unwrap().last_block.as_mut().unwrap().stats.time = block_time;
     app.overview.as_mut().unwrap().new_block_at = Some(app.now - 9);
     let lit = lit_cells(&app);
-    assert!(app.ticking.get());
+    assert!(app.view.ticking.get());
     assert!(render(&app, 160, 48).contains("9s ago"), "the age counts from the new block");
     app.overview.as_mut().unwrap().new_block_at = Some(app.now - 10);
     // Other panels may share the colour: the centre's top and bottom borders are the difference.
@@ -774,7 +775,7 @@ fn new_block_lights_the_node() {
     assert!(render(&app, 160, 48).contains("10s ago"), "unlit as its age passes ten seconds");
     app.overview.as_mut().unwrap().new_block_at = Some(app.now - 60);
     assert_eq!(lit_cells(&app), unlit);
-    assert!(!app.ticking.get());
+    assert!(!app.view.ticking.get());
     // A tip found already there counts from the block's own time, here ahead of the clock.
     app.overview.as_mut().unwrap().new_block_at = None;
     assert!(render(&app, 160, 48).contains("0s ago"));

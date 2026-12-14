@@ -1,6 +1,10 @@
 //! What the screens' panels share: the drawing context, layout splits, and the small helpers that
 //! format values and lines the same way on every screen.
 
+use std::borrow::Borrow;
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -88,8 +92,12 @@ fn tokens(lines: &[Line<'_>]) -> Vec<Result<String, usize>> {
 /// [`GRAPHIC_LEAST`] cells or all it has at `most`, and no line wider than the width. Panels cut,
 /// shorten or leave out what doesn't fit, or are clipped by their border, and all of these grow
 /// back as the width does, so the narrowest is found by halving.
-pub(super) fn natural_width(least: usize, most: usize, build: impl Fn(usize) -> Vec<Line<'static>>) -> usize {
-    let all = tokens(&build(most));
+pub(super) fn natural_width<L: Borrow<Vec<Line<'static>>>>(
+    least: usize,
+    most: usize,
+    build: impl Fn(usize) -> L,
+) -> usize {
+    let all = tokens(build(most).borrow());
     let shows_all = |width: usize| shows_all(&build, &all, width);
     let (mut low, mut high) = (least.min(most), most);
     while low < high {
@@ -102,9 +110,14 @@ pub(super) fn natural_width(least: usize, most: usize, build: impl Fn(usize) -> 
 /// Whether the lines `build` makes for `width` show all of `all`, the tokens of the widest lines:
 /// every word, every meter, bar and graph with at least [`GRAPHIC_LEAST`] cells or all it has, and
 /// no line wider than `width`.
-fn shows_all(build: &impl Fn(usize) -> Vec<Line<'static>>, all: &[Result<String, usize>], width: usize) -> bool {
-    let lines = build(width);
-    let shown = tokens(&lines);
+fn shows_all<L: Borrow<Vec<Line<'static>>>>(
+    build: &impl Fn(usize) -> L,
+    all: &[Result<String, usize>],
+    width: usize,
+) -> bool {
+    let built = build(width);
+    let lines: &Vec<Line<'static>> = built.borrow();
+    let shown = tokens(lines);
     lines.iter().all(|line| content_width(line) <= width)
         && shown.len() == all.len()
         && shown.iter().zip(all).all(|pair| match pair {
@@ -118,27 +131,61 @@ fn shows_all(build: &impl Fn(usize) -> Vec<Line<'static>>, all: &[Result<String,
 /// `most`, or the most it has needed since the window last changed size, whichever is wider.
 /// While the width kept still shows everything, as it does at almost every frame, only that width
 /// is built; otherwise the narrowest is searched for again.
-pub(super) fn steady_natural(
+pub(super) fn steady_natural<L: Borrow<Vec<Line<'static>>>>(
     ctx: &Ctx<'_>,
     key: WidthKey,
     frame: u16,
     most: u16,
-    build: impl Fn(usize) -> Vec<Line<'static>>,
+    build: impl Fn(usize) -> L,
 ) -> u16 {
     let inner_most = usize::from(most.saturating_sub(frame));
-    let kept = ctx.app.widths.borrow().iter().find(|(name, _)| *name == key).map(|&(_, width)| width);
+    let kept = ctx.app.view.widths.borrow().iter().find(|(name, _)| *name == key).map(|&(_, width)| width);
     let inner = match kept.map(|width| usize::from(width.saturating_sub(frame))) {
-        Some(inner) if inner <= inner_most && shows_all(&build, &tokens(&build(inner_most)), inner) => inner,
+        Some(inner) if inner <= inner_most && shows_all(&build, &tokens(build(inner_most).borrow()), inner) => inner,
         _ => natural_width(1, inner_most, &build),
     };
     steady(ctx, key, u16::try_from(inner).unwrap_or(u16::MAX).saturating_add(frame)).min(most)
+}
+
+/// One panel's lines by width, each built once: measuring a panel builds it at a few widths, and
+/// drawing it often wants one of those again.
+pub(super) struct Builds<F> {
+    /// Builds the lines for a width.
+    build: F,
+    /// What has been built, by width.
+    made: RefCell<Vec<(usize, Rc<Vec<Line<'static>>>)>>,
+}
+
+impl<F: Fn(usize) -> Vec<Line<'static>>> Builds<F> {
+    /// None built yet.
+    pub(super) fn new(build: F) -> Self {
+        Self { build, made: RefCell::new(Vec::new()) }
+    }
+
+    /// The lines for `width`, built the first time.
+    pub(super) fn at(&self, width: usize) -> Rc<Vec<Line<'static>>> {
+        if let Some((_, lines)) = self.made.borrow().iter().find(|(made, _)| *made == width) {
+            return Rc::clone(lines);
+        }
+        let lines = Rc::new((self.build)(width));
+        self.made.borrow_mut().push((width, Rc::clone(&lines)));
+        lines
+    }
+
+    /// The lines for `width`, to keep: those built before if there are, without a copy.
+    pub(super) fn into_lines(self, width: usize) -> Vec<Line<'static>> {
+        match self.made.into_inner().into_iter().find(|(made, _)| *made == width) {
+            Some((_, lines)) => Rc::unwrap_or_clone(lines),
+            None => (self.build)(width),
+        }
+    }
 }
 
 /// `width`, or the most the panel `key` has needed since the window last changed size, whichever
 /// is wider: a panel grows when a value needs more columns, and keeps them, so its border
 /// doesn't move back and forth as values change by a character.
 pub(super) fn steady(ctx: &Ctx<'_>, key: WidthKey, width: u16) -> u16 {
-    let mut widths = ctx.app.widths.borrow_mut();
+    let mut widths = ctx.app.view.widths.borrow_mut();
     match widths.iter_mut().find(|(name, _)| *name == key) {
         Some((_, most)) => {
             *most = (*most).max(width);
@@ -472,7 +519,7 @@ mod tests {
             builds.set(builds.get() + 1);
             vec![Line::raw(fit(text.get(), width))]
         };
-        const PANEL: WidthKey = WidthKey { screen: "test", panel: 0, full: true };
+        const PANEL: WidthKey = WidthKey { screen: super::super::app::Screen::Mempool, panel: 0, full: true };
         // Searched for: 14 columns of text and 4 of frame.
         assert_eq!(steady_natural(&ctx, PANEL, 4, 100, build), 18);
         assert!(builds.get() > 2);
@@ -489,6 +536,25 @@ mod tests {
         // Never wider than the row.
         text.set("Height 900,018 · in sync · verified 100.00% · 10 out · 6 in");
         assert_eq!(steady_natural(&ctx, PANEL, 4, 40, build), 40);
+    }
+
+    /// Each width is built once, and the lines taken at the end are those built, or built then.
+    #[test]
+    fn builds_once() {
+        use std::cell::Cell;
+        let count = Cell::new(0);
+        let builds = Builds::new(|width: usize| {
+            count.set(count.get() + 1);
+            vec![Line::raw("x".repeat(width))]
+        });
+        assert_eq!(builds.at(3).len(), 1);
+        assert_eq!(builds.at(3).first().map(Line::width), Some(3));
+        assert_eq!(builds.at(5).first().map(Line::width), Some(5));
+        assert_eq!(count.get(), 2);
+        assert_eq!(builds.into_lines(5).first().map(Line::width), Some(5));
+        assert_eq!(count.get(), 2);
+        let builds = Builds::new(|width: usize| vec![Line::raw("y".repeat(width))]);
+        assert_eq!(builds.into_lines(4).first().map(Line::width), Some(4));
     }
 
     /// Blanks at a line's end don't count, wherever they are among its spans.

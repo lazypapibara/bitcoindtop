@@ -18,9 +18,9 @@ use crate::format;
 /// Draws `app` into `frame` with `theme`.
 pub fn draw(frame: &mut Frame<'_>, app: &App, theme: &Theme, symbols: Symbols) {
     let area = frame.area();
-    app.ticking.set(false);
-    if app.widths_size.replace((area.width, area.height)) != (area.width, area.height) {
-        app.widths.borrow_mut().clear();
+    app.view.ticking.set(false);
+    if app.view.widths_size.replace((area.width, area.height)) != (area.width, area.height) {
+        app.view.widths.borrow_mut().clear();
     }
     let styles = theme.styles();
     frame.render_widget(Block::new().style(styles.base), area);
@@ -79,7 +79,7 @@ fn too_small(frame: &mut Frame<'_>, area: Rect, styles: &Styles) {
 /// Under 12 rows: the node's state in one line, and nothing else.
 fn strip(frame: &mut Frame<'_>, area: Rect, app: &App, styles: &Styles) {
     // The time since the last block counts seconds.
-    app.ticking.set(true);
+    app.view.ticking.set(true);
     centred(frame, area, vec![status_line(app, usize::from(area.width), styles)], false);
 }
 
@@ -344,7 +344,7 @@ pub fn footer_line(app: &App, width: u16, styles: &Styles) -> Line<'static> {
         }
         // The data's age only when it is late; it counts seconds then.
         if let Some(seconds) = app.status.updated.filter(|_| app.stale()) {
-            app.ticking.set(true);
+            app.view.ticking.set(true);
             let age = format::duration(f64::from(u32::try_from(seconds).unwrap_or(u32::MAX)));
             parts.push((
                 4,
@@ -454,7 +454,7 @@ mod tests {
         // Late data shows its age, and the footer counts the seconds.
         let late = App { status: Status { updated: Some(75), ..app().status }, ..app() };
         assert!(text(&footer_line(&late, 160, &styles)).contains("mainnet · updated 1m 15s ago · - 2000ms +"));
-        assert!(late.ticking.get());
+        assert!(late.view.ticking.get());
         assert!(text(&footer_line(&late, 80, &styles)).contains("31.0.0 · 1m 15s · -2.0s+"));
         let compact = text(&footer_line(&app(), 40, &styles));
         assert_eq!(compact, "  1Ovw  2  3  4  5  6            ▲2 · ? ");

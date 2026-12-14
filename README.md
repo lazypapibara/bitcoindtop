@@ -27,19 +27,19 @@ Highlights:
 - **Bitcoin Core 31 or later only**, so every feature uses the newest RPCs
 - **Read-only by construction:** the RPC client refuses any method that isn't on a read-only allowlist
 - **Private:** the only external request, the BTC price, goes to an onion service over Tor, or to a source on your own network
-- **Light enough to leave running:** a static binary under 3 MB, about 4 MiB of memory, and about 1 % of one core on a Raspberry Pi 4 ([resource use](#resource-use))
+- **Light enough to leave running:** a static binary under 3 MB, about 4 MiB of memory, and about 1 % of one core on a 1.8 GHz quad-core ARM ([resource use](#resource-use))
 - **Secure by construction:** no `unsafe` code, never runs other programs, never listens on a port, writes no file but its opt-in log, every input bounded and fuzzed
 - **Adaptive layout and btop-style graphics:** braille, block or tty symbols, gradients, themes from [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes), and colours read from your terminal, including over SSH and in tmux panes; panels share the window by what they hold; a pane of one or two rows still shows the node's state at a glance
 - **A debug log done properly:** off by default, complete when on, never containing credentials
 - **One static binary** with no runtime to install on the node
-- **Linux only** (`x86_64` and `aarch64`, such as a Raspberry Pi), where the node runs; use it over SSH from any terminal. For macOS or Windows, the original btcmonitor still works
+- **Linux only** (`x86_64` and `aarch64`), where the node runs; use it over SSH from any terminal. For macOS or Windows, the original btcmonitor still works
 
 ## Installing
 
-Each [release](https://github.com/lazypapibara/bitcoindtop/releases) has a static binary for `x86_64` and one for `aarch64` (such as a Raspberry Pi on a 64-bit system), with nothing else to install. On the node, with the release's version and the node's architecture:
+Each [release](https://github.com/lazypapibara/bitcoindtop/releases) has a static binary for `x86_64` and one for `aarch64` (64-bit ARM, with a 64-bit operating system), with nothing else to install. On the node, with the release's version and the node's architecture:
 
 ```sh
-v=0.8.1 arch=aarch64
+v=0.8.2 arch=aarch64
 base=https://github.com/lazypapibara/bitcoindtop/releases/download/v$v
 curl -LO "$base/bitcoindtop-$v-$arch-unknown-linux-musl.tar.gz" -LO "$base/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
@@ -72,7 +72,7 @@ To work on bitcoindtop, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Connecting to the node
 
-bitcoindtop finds the node as Bitcoin Core's own tools do: the data directory `~/.bitcoin` (or `--datadir`), its `bitcoin.conf` (or `--conf`) for the network chosen with `--network`, and the authentication cookie there. `--rpc-host`, `--rpc-port` and `--rpc-user` override what `bitcoin.conf` says; the password comes from `BITCOIN_RPC_PASSWORD` or `bitcoin.conf`, never from the command line, where other users could see it. The cookie is used only for a node on the same machine (or reached through an SSH tunnel on `127.0.0.1`); a node elsewhere needs `--rpc-user` and `BITCOIN_RPC_PASSWORD`. The two go together: one set without the other is an error, so the cookie never stands in for a user with fewer rights. When a password is set and the node refuses it, bitcoindtop says so: the cookie, which has every right on the node, is never tried in its place. `localhost` always means this machine's loopback address, never a name looked up. An RPC host outside this machine and the local network is refused, since the credentials would travel unencrypted (addresses a provider shares among its customers, `100.64.0.0/10`, and IPv4 link-local ones, `169.254.0.0/16`, count as outside): use an SSH tunnel, or `--allow-remote-rpc` if you accept the risk.
+bitcoindtop finds the node as Bitcoin Core's own tools do: the data directory `~/.bitcoin` (or `--datadir`), its `bitcoin.conf` (or `--conf`) for the network chosen with `--network`, and the authentication cookie there. `--rpc-host`, `--rpc-port` and `--rpc-user` override what `bitcoin.conf` says; the password comes from `BITCOIN_RPC_PASSWORD` or `bitcoin.conf`, never from the command line, where other users could see it. The cookie is used only for a node on the same machine (or reached through an SSH tunnel on `127.0.0.1`); a node elsewhere needs `--rpc-user` and `BITCOIN_RPC_PASSWORD`. The two go together: one set without the other is an error, so the cookie never stands in for a user with fewer rights. When a password is set and the node refuses it, bitcoindtop says so: the cookie, which has every right on the node, is never tried in its place. `localhost` always means this machine's loopback address, never a name looked up. An RPC host outside this machine and the local network is refused, since the credentials would travel unencrypted (addresses a provider shares among its customers, `100.64.0.0/10`, IPv4 link-local ones, `169.254.0.0/16`, and those of AWS's and Google Cloud's own services over IPv6, `fd00:ec2::/32` and `fd20:ce::/32`, count as outside): use an SSH tunnel, or `--allow-remote-rpc` if you accept the risk.
 
 bitcoindtop only ever reads: it refuses to send any method that isn't on its read-only list. On the node, you can give it a user that can call nothing else. Make a password hash with Bitcoin Core's `share/rpcauth/rpcauth.py bitcoindtop`, then add its `rpcauth=` line and these two to `bitcoin.conf`:
 
@@ -157,7 +157,7 @@ The default theme, `terminal`, uses your terminal's own colours, so it matches w
 
 ## Resource use
 
-Measured on a Raspberry Pi 4 at the default intervals: a 2.6 MB binary, about 4 MiB resident, about 0.7 % of one core with the overview open in a 160×48 window and 1.6 % on the Mempool screen, and 13–16 ms to the first frame. bitcoindtop reads only what the screen shows, and draws a frame only when something on it changes.
+Measured on a 1.8 GHz quad-core ARM at the default intervals: a 2.7 MB binary, about 4 MiB resident, about 0.7 % of one core with the overview open in a 160×48 window and 1.4 % on the Mempool screen, and 15–17 ms to the first frame. bitcoindtop reads only what the screen shows, and draws a frame only when something on it changes.
 
 ## Security
 

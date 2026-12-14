@@ -241,12 +241,19 @@ pub fn parse_process_stat(text: &str) -> Option<ProcessStat> {
     })
 }
 
+/// The bytes of a `/proc/<pid>/cmdline` read: enough for a program name of
+/// [`crate::limits::COMMAND_BYTES`] and the separator after it, which shows where it ends.
+#[cfg(target_os = "linux")]
+const COMMAND_LINE_BYTES: u64 = crate::limits::COMMAND_BYTES as u64 + 1;
+
 /// The program of a `/proc/<pid>/cmdline`: its first argument, up to the first space, at most
 /// [`crate::limits::COMMAND_BYTES`]. The other arguments are never kept: they may hold passwords, and
 /// a program that rewrites its title puts them after a space. `None` for an empty one, such as a
 /// kernel thread's.
 pub fn parse_cmdline(bytes: &[u8]) -> Option<String> {
-    let first = bytes.split(|&b| b == 0).next()?;
+    // Cut at the first NUL or ASCII space before anything is converted, so a copy made to replace
+    // invalid UTF-8, which nothing wipes, holds the program's name and none of what follows it.
+    let first = bytes.split(|&b| b == 0 || b.is_ascii_whitespace()).next()?;
     let text = String::from_utf8_lossy(first);
     let program = text.split(char::is_whitespace).next().unwrap_or_default();
     let end = program.floor_char_boundary(crate::limits::COMMAND_BYTES);
@@ -324,13 +331,41 @@ pub struct Reader {
     /// Each process's ticks at the previous reading of the processes, by id and start, and the
     /// CPU's total ticks then.
     previous_processes: Option<(ProcessTicks, u64)>,
+    /// The mounted disks last read, and when; sent again until [`MOUNTS_EVERY`] has passed.
+    mounts: Option<(std::time::Instant, Vec<Mount>)>,
+    /// The processes last read, and when; sent again until [`PROCESSES_EVERY`] has passed.
+    processes: Option<(std::time::Instant, Vec<Process>)>,
+}
+
+/// How often the mounted disks are read for the Node screen: they rarely change, and a mount that
+/// no longer answers can hold up the reading.
+#[cfg(any(target_os = "linux", test))]
+const MOUNTS_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often the processes are read for the Node screen, however short the interval: a full scan
+/// of `/proc` opens a file for every process.
+#[cfg(any(target_os = "linux", test))]
+const PROCESSES_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether something last read at `last` is to be read again at `now`, every `every`: when never
+/// read, once `every` has passed, or when the clock seems to have gone back.
+#[cfg(any(target_os = "linux", test))]
+fn due(last: Option<std::time::Instant>, now: std::time::Instant, every: std::time::Duration) -> bool {
+    last.is_none_or(|last| now.checked_duration_since(last).is_none_or(|since| since >= every))
 }
 
 impl Reader {
     /// A reader reporting the disk of `datadir`, if given.
     pub fn new(datadir: Option<PathBuf>) -> Self {
         let block_stat = datadir.as_deref().and_then(block_stat);
-        Self { datadir, previous: None, block_stat, previous_io: None, previous_processes: None }
+        Self {
+            datadir,
+            previous: None,
+            block_stat,
+            previous_io: None,
+            previous_processes: None,
+            mounts: None,
+            processes: None,
+        }
     }
 
     /// Reads everything it can now, with the disks and processes if `details`; `None` off Linux.
@@ -351,10 +386,21 @@ impl Reader {
         let cores = ticks.as_ref().map_or(0, |t| t.cores.len());
         let memory = read("/proc/meminfo").as_deref().and_then(parse_meminfo);
         let (mounts, processes) = if details {
-            let total = ticks.as_ref().map(|t| t.total.busy.saturating_add(t.total.idle));
-            (Some(mounts()), Some(self.processes(total)))
+            let now = std::time::Instant::now();
+            if due(self.mounts.as_ref().map(|(at, _)| *at), now, MOUNTS_EVERY) {
+                self.mounts = Some((now, mounts()));
+            }
+            // Each process's CPU share runs from the scan before to this one, whatever readings
+            // came between.
+            if due(self.processes.as_ref().map(|(at, _)| *at), now, PROCESSES_EVERY) {
+                let total = ticks.as_ref().map(|t| t.total.busy.saturating_add(t.total.idle));
+                self.processes = Some((now, self.processes(total)));
+            }
+            (self.mounts.as_ref().map(|(_, m)| m.clone()), self.processes.as_ref().map(|(_, p)| p.clone()))
         } else {
             self.previous_processes = None;
+            self.mounts = None;
+            self.processes = None;
             (None, None)
         };
         if ticks.is_some() {
@@ -439,8 +485,11 @@ impl Reader {
             .into_iter()
             .map(|(mut process, stat)| {
                 let path = format!("/proc/{}/cmdline", process.pid);
-                let line = crate::io::read_file(std::path::Path::new(&path), crate::limits::PROC_FILE_BYTES).ok();
-                process.command = line.as_deref().and_then(parse_cmdline).unwrap_or_else(|| format!("[{}]", stat.name));
+                // Only as much as the program's name can take: the arguments after it may hold
+                // passwords, so the read is bounded and wiped when dropped.
+                let line = crate::io::read_file_start(std::path::Path::new(&path), COMMAND_LINE_BYTES).ok();
+                process.command =
+                    line.as_deref().and_then(|l| parse_cmdline(l)).unwrap_or_else(|| format!("[{}]", stat.name));
                 process
             })
             .collect();
@@ -508,8 +557,8 @@ fn block_stat(_path: &std::path::Path) -> Option<String> {
 }
 
 /// Free and total bytes of the filesystem holding `path`. On a mount that no longer answers, such
-/// as a USB disk gone from a Pi, `statvfs` can block: the reader runs on its own thread, so the
-/// dashboard stays up, but the host's readings stand still until it returns.
+/// as a USB disk that was pulled out, `statvfs` can block: the reader runs on its own thread, so
+/// the dashboard stays up, but the host's readings stand still until it returns.
 #[cfg(target_os = "linux")]
 fn disk(path: &std::path::Path) -> Option<(u64, u64)> {
     let stats = rustix::fs::statvfs(path).ok()?;
@@ -586,6 +635,30 @@ mod tests {
         assert_eq!(parse_number("hot"), None);
     }
 
+    /// On the Node screen the processes are read at most every two seconds and the disks every
+    /// thirty, whatever the interval; again at once if the clock went back.
+    #[test]
+    fn read_again() {
+        let start = std::time::Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        assert!(due(None, start, PROCESSES_EVERY));
+        // At a 500 ms interval, the processes every fourth reading, the disks every sixtieth.
+        let readings: Vec<std::time::Instant> = (0..120).map(|i| at(500 * i)).collect();
+        for (every, reads) in [(PROCESSES_EVERY, 30), (MOUNTS_EVERY, 2)] {
+            let mut last = None;
+            let mut count = 0;
+            for &now in &readings {
+                if due(last, now, every) {
+                    last = Some(now);
+                    count += 1;
+                }
+            }
+            assert_eq!(count, reads, "{every:?}");
+        }
+        // A clock that went back reads again rather than waiting.
+        assert!(due(Some(at(5000)), at(1000), MOUNTS_EVERY));
+    }
+
     /// The block devices' mounts, once each, without loop devices, bind mounts of a directory or
     /// pseudo filesystems; escaped spaces read back.
     #[test]
@@ -622,6 +695,12 @@ broken line
         assert_eq!(parse_cmdline(b"sshd: user [priv] -p secret"), Some("sshd:".to_owned()));
         assert_eq!(parse_cmdline(b""), None);
         assert_eq!(parse_cmdline(b"\0\0"), None);
+        // A title cut inside a character, with no NUL: the name alone, whatever follows it.
+        let mut cut = b"prog: secret ".to_vec();
+        cut.extend("é".repeat(150).as_bytes().get(..299).unwrap());
+        assert_eq!(parse_cmdline(&cut), Some("prog:".to_owned()));
+        assert_eq!(parse_cmdline(b"prog\xc3\0args"), Some("prog\u{fffd}".to_owned()));
+        assert_eq!(parse_cmdline("prog\u{a0}arg".as_bytes()), Some("prog".to_owned()));
         let long = vec![b'a'; 1000];
         assert_eq!(parse_cmdline(&long).map(|p| p.len()), Some(crate::limits::COMMAND_BYTES));
     }

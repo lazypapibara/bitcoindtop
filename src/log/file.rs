@@ -14,7 +14,8 @@
 //! - At 5 MiB the file is rotated: `bitcoindtop.log` becomes `.1`, `.1` becomes `.2` and so on up to
 //!   three backups; the oldest is replaced by the rename, so nothing is ever deleted. Another
 //!   bitcoindtop writing the same file may have rotated it first: then the new file is appended to,
-//!   checked as an existing one, instead of rotated again.
+//!   checked as an existing one, instead of rotated again. Rotations take a lock on the directory
+//!   that is never waited for, so two can't interleave and a busy lock only delays rotation.
 
 // Code reading outside input: no unchecked arithmetic.
 #![deny(clippy::arithmetic_side_effects)]
@@ -99,7 +100,7 @@ impl LogFile {
         if !self.rotation_failed
             && self.size > 0
             && self.size.saturating_add(length) > self.max_bytes
-            && let Err(error) = self.rotate()
+            && let Err(error) = self.rotate(length)
         {
             self.rotation_failed = true;
             rotation_error = Some(error);
@@ -111,7 +112,23 @@ impl LogFile {
 
     /// Shifts the backups up by one, moves the file to `.1` and starts a new one; or, when another
     /// bitcoindtop writing the same file has just done so, appends to its new file.
-    fn rotate(&mut self) -> io::Result<()> {
+    ///
+    /// Another bitcoindtop on the same file rotates under the same lock on the directory, so its
+    /// check and renames can't fall between these and move a backup over another. The lock is
+    /// never waited for, since this also runs from the panic hook: while another holds it, the file
+    /// is appended to as it is, or followed to where that one moved it, and rotation is tried again
+    /// at the next record. A rotation holds the lock for an instant, so one still held when the
+    /// next record, `length` bytes, would take the file past twice its limit isn't a rotation: in a
+    /// shared directory anyone can hold it. Then the file is rotated without it, as it would be with
+    /// no lock at all.
+    fn rotate(&mut self, length: u64) -> io::Result<()> {
+        let _lock = match lock_dir(&self.path) {
+            DirLock::Held(lock) => Some(lock),
+            DirLock::Busy if self.size.saturating_add(length) <= self.max_bytes.saturating_mul(2) => {
+                return if self.moved() { self.reopen() } else { Ok(()) };
+            }
+            DirLock::Busy | DirLock::Unsupported => None,
+        };
         if self.moved() {
             return self.reopen();
         }
@@ -152,6 +169,30 @@ impl LogFile {
         let mut name = self.path.as_os_str().to_owned();
         name.push(format!(".{n}"));
         PathBuf::from(name)
+    }
+}
+
+/// The lock on the log's directory that rotations take.
+enum DirLock {
+    /// Taken; released when the descriptor is dropped.
+    Held(rustix::fd::OwnedFd),
+    /// Held by another bitcoindtop rotating the same file now.
+    Busy,
+    /// The directory can't be opened or locked, as on some network file systems: rotation goes ahead
+    /// without it, as it would with one bitcoindtop.
+    Unsupported,
+}
+
+/// Tries to take the lock on the directory holding `path`, without waiting.
+fn lock_dir(path: &Path) -> DirLock {
+    use rustix::fs::{FlockOperation, Mode, OFlags};
+    let dir = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let Ok(descriptor) = rustix::fs::open(dir, flags, Mode::empty()) else { return DirLock::Unsupported };
+    match rustix::fs::flock(&descriptor, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => DirLock::Held(descriptor),
+        Err(rustix::io::Errno::WOULDBLOCK) => DirLock::Busy,
+        Err(_) => DirLock::Unsupported,
     }
 }
 
@@ -479,6 +520,41 @@ mod tests {
         assert_eq!(text(&first.backup(1)), "record 0\nrecord 1\nrecord 2\nrecord 3\n");
         assert!(!first.backup(2).exists());
         assert_eq!(second.size, 18);
+    }
+
+    /// While another bitcoindtop holds the directory's lock, a record that would rotate the file is
+    /// written at once without rotating, and the rotation happens at the next record after the lock
+    /// is released.
+    #[test]
+    fn rotation_never_waits_for_the_lock() {
+        let dir = TempDir::new("rotate-locked");
+        let path = dir.path().join("x.log");
+        let mut file = LogFile::open_as(&path, None, me(), 25, 3).unwrap();
+        file.write_record("record 0\n").unwrap();
+        file.write_record("record 1\n").unwrap();
+        let DirLock::Held(other) = lock_dir(&path) else { panic!("the directory can't be locked") };
+        assert!(file.write_record("record 2\n").unwrap().is_none());
+        assert_eq!(text(&path), "record 0\nrecord 1\nrecord 2\n");
+        assert!(!file.backup(1).exists());
+        drop(other);
+        assert!(file.write_record("record 3\n").unwrap().is_none());
+        assert_eq!(text(&path), "record 3\n");
+        assert_eq!(text(&file.backup(1)), "record 0\nrecord 1\nrecord 2\n");
+    }
+
+    /// A lock held for good, as anyone can in a shared directory, doesn't let the file grow: once a
+    /// record would take it past twice its limit, it is rotated without the lock.
+    #[test]
+    fn a_lock_held_for_good_still_bounds_the_file() {
+        let dir = TempDir::new("rotate-held");
+        let path = dir.path().join("x.log");
+        let mut file = LogFile::open_as(&path, None, me(), 25, 3).unwrap();
+        let DirLock::Held(_other) = lock_dir(&path) else { panic!("the directory can't be locked") };
+        for i in 0..200 {
+            assert!(file.write_record(&format!("record {i:02}\n")).unwrap().is_none());
+            assert!(fs::metadata(&path).unwrap().len() <= 50);
+        }
+        assert!(file.backup(3).exists());
     }
 
     /// Rotation keeps the newest records in the file and at most the set number of backups.

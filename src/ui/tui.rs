@@ -176,7 +176,7 @@ pub fn run(
         app.refresh(now);
         app.clock = time::session().as_secs_f64();
         let (minute, stale) = (now / 60, app.stale());
-        if redraw_due(tick, app.ticking.get(), (minute, stale), (shown_minute, shown_stale)) {
+        if redraw_due(tick, app.view.ticking.get(), (minute, stale), (shown_minute, shown_stale)) {
             dirty = true;
         }
         tick = false;

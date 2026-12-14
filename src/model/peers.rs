@@ -13,7 +13,7 @@
 //! disconnections are found by comparing the ids of two reads, and carry the time of the read that
 //! found them: after such a pause, that is when they were noticed, not when they happened.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::history::History;
@@ -96,7 +96,7 @@ impl Default for Traffic {
 
 impl Traffic {
     /// Adds a reading made at `at` seconds on the session clock.
-    fn push(&mut self, at: f64, received: f64, sent: f64) {
+    pub fn push(&mut self, at: f64, received: f64, sent: f64) {
         self.received.push(at, received);
         self.sent.push(at, sent);
     }
@@ -188,8 +188,6 @@ impl Bans {
 pub struct PeerList {
     /// `getpeerinfo`, in the node's order; empty until read.
     peers: Arc<[PeerInfo]>,
-    /// Each peer's traffic, by id, for up to [`TRACKED_PEERS`] peers.
-    traffic: BTreeMap<u64, Traffic>,
     /// When the list was last read, seconds on the collector's clock.
     read_at: Option<f64>,
     /// The address manager's counts by network, `all_networks` among them, once read.
@@ -211,47 +209,24 @@ impl PeerList {
         &self.star
     }
 
-    /// Peer `id`'s traffic, once it has been read twice.
-    pub fn traffic(&self, id: u64) -> Option<&Traffic> {
-        self.traffic.get(&id)
+    /// When the list was last read, seconds on the session clock.
+    pub fn read_at(&self) -> Option<f64> {
+        self.read_at
     }
 
-    /// Takes a new reading of the peers, made at `now` on the collector's clock and `unix` seconds
-    /// since 1970: each peer's traffic since the last reading, and the peers that came and went, which it
-    /// returns, connections first. The first reading finds none, since every peer was already connected.
+    /// Takes a new reading of the peers, made at `now` on the session clock and `unix` seconds
+    /// since 1970, and returns the peers that came and went, connections first. The first reading
+    /// finds none, since every peer was already connected.
     pub fn update(&mut self, peers: Vec<PeerInfo>, now: f64, unix: u64) -> Vec<Connection> {
-        let mut events = Vec::new();
-        let elapsed = self.read_at.map(|then| now - then).filter(|&dt| dt > 0.0);
-        let previous: BTreeMap<u64, (u64, u64)> =
-            self.peers.iter().map(|p| (p.id, (p.bytesrecv, p.bytessent))).collect();
-        let mut traffic = BTreeMap::new();
-        for peer in &peers {
-            let Some(&(received, sent)) = previous.get(&peer.id) else {
-                if self.read_at.is_some() {
-                    events.push(Connection::of(peer, unix, true));
-                }
-                if traffic.len() < TRACKED_PEERS {
-                    traffic.insert(peer.id, Traffic::default());
-                }
-                continue;
-            };
-            let mut history = match self.traffic.remove(&peer.id) {
-                Some(history) => history,
-                None if traffic.len() < TRACKED_PEERS => Traffic::default(),
-                None => continue,
-            };
-            if let Some(dt) = elapsed {
-                let rate = |now: u64, then: u64| now.saturating_sub(then) as f64 / dt;
-                history.push(now, rate(peer.bytesrecv, received), rate(peer.bytessent, sent));
-            }
-            traffic.insert(peer.id, history);
+        let previous: BTreeSet<u64> = self.peers.iter().map(|p| p.id).collect();
+        let current: BTreeSet<u64> = peers.iter().map(|p| p.id).collect();
+        let mut events: Vec<Connection> = Vec::new();
+        if self.read_at.is_some() {
+            events.extend(peers.iter().filter(|p| !previous.contains(&p.id)).map(|p| Connection::of(p, unix, true)));
         }
-        let current: BTreeMap<u64, ()> = peers.iter().map(|p| (p.id, ())).collect();
-        events
-            .extend(self.peers.iter().filter(|p| !current.contains_key(&p.id)).map(|p| Connection::of(p, unix, false)));
+        events.extend(self.peers.iter().filter(|p| !current.contains(&p.id)).map(|p| Connection::of(p, unix, false)));
         self.star.update(&self.peers, &peers, unix);
         self.peers = peers.into();
-        self.traffic = traffic;
         self.read_at = Some(now);
         events
     }
@@ -517,29 +492,6 @@ mod tests {
         peer
     }
 
-    /// Traffic is the change between reads over the time between them; a peer keeps its history
-    /// while it stays connected and loses it when it goes.
-    #[test]
-    fn traffic() {
-        let mut list = PeerList::default();
-        list.update(vec![counted(1, "outbound-full-relay", 1000, 100)], 0.0, 100);
-        assert!(list.traffic(1).is_some_and(Traffic::is_empty));
-        list.update(vec![counted(1, "outbound-full-relay", 5000, 300)], 4.0, 104);
-        assert_eq!(list.traffic(1).unwrap().received().series(4.0, 10, 4.0), [1000.0]);
-        assert_eq!(list.traffic(1).unwrap().sent().series(4.0, 10, 4.0), [50.0]);
-        // A counter that went back (it shouldn't) counts as nothing, not as a huge rate.
-        list.update(vec![counted(1, "outbound-full-relay", 4000, 700)], 8.0, 108);
-        assert_eq!(list.traffic(1).unwrap().received().series(4.0, 10, 8.0), [1000.0, 0.0]);
-        // Bounded.
-        for i in 0..TRAFFIC_SAMPLES as u64 {
-            list.update(vec![counted(1, "outbound-full-relay", 4000 + i, 700)], 12.0 + i as f64, 112 + i);
-        }
-        assert_eq!(list.traffic(1).unwrap().len(), TRAFFIC_SAMPLES);
-        list.update(vec![counted(2, "inbound", 0, 0)], 1000.0, 1100);
-        assert!(list.traffic(1).is_none());
-        assert_eq!(list.peers().len(), 1);
-    }
-
     /// Peers that appear and go between reads are events, connections first; the first read finds none.
     #[test]
     fn connections() {
@@ -582,18 +534,6 @@ mod tests {
         };
         assert_eq!(bans(&[]), Bans { count: 0, next_end: None });
         assert_eq!(bans(&[300, 200]), Bans { count: 2, next_end: Some(200) });
-    }
-
-    /// Only [`TRACKED_PEERS`] peers get a traffic history.
-    #[test]
-    fn tracked_peers() {
-        let mut list = PeerList::default();
-        let many: Vec<PeerInfo> = (0..TRACKED_PEERS as u64 + 5).map(|id| counted(id, "inbound", 0, 0)).collect();
-        list.update(many.clone(), 0.0, 100);
-        list.update(many, 4.0, 104);
-        assert_eq!(list.peers().len(), TRACKED_PEERS + 5);
-        assert!(list.traffic(0).is_some_and(|t| t.len() == 1));
-        assert!(list.traffic(TRACKED_PEERS as u64).is_none());
     }
 
     /// Each sort orders as named, ties by id; `s` comes back round.
