@@ -500,7 +500,7 @@ fn centre_lines(ctx: &Ctx<'_>) -> Vec<(String, Style)> {
     // counts only for a tip that was already there.
     let age = overview.and_then(|o| o.last_block.as_ref().map(|b| o.new_block_at.unwrap_or(b.stats.time))).map_or_else(
         || "–".to_owned(),
-        |since| format!("{} ago", super::last_block_age(ctx, ctx.now.saturating_sub(since) as f64)),
+        |since| format!("{} ago", super::panels::last_block_age(ctx, ctx.now.saturating_sub(since) as f64)),
     );
     let connections = overview
         .and_then(|o| o.network.as_ref())
