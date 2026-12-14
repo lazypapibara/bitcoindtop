@@ -67,9 +67,11 @@ or the network's.
 Connect to an RPC host outside this machine and the local network, though the
 credentials travel unencrypted; an SSH tunnel is safer.
 Shared addresses
-.Pq Li 100.64.0.0/10
-and IPv4 link-local ones
+.Pq Li 100.64.0.0/10 ,
+IPv4 link-local ones
 .Pq Li 169.254.0.0/16
+and those of AWS's own services over IPv6
+.Pq Li fd00:ec2::/32
 count as outside.
 .It Fl -rpc-user Ar user
 The RPC user, with the password in
