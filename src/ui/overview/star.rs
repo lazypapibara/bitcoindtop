@@ -19,7 +19,7 @@
 //!
 //! Positions are worked out in units where a cell is one wide and two tall, so circles stay round.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -62,6 +62,7 @@ enum Activity {
 }
 
 /// The star area's cells and what holds them.
+#[derive(Debug)]
 struct Grid {
     /// Its width in cells.
     width: i32,
@@ -141,11 +142,11 @@ impl Grid {
 
 /// A peer's dot, where it landed.
 #[derive(Clone, Copy, Debug)]
-struct Dot<'a> {
+struct Dot {
     /// The peer's id.
     id: u64,
     /// Its place on the star.
-    point: &'a Point,
+    point: Point,
     /// The column.
     x: i32,
     /// The row.
@@ -154,15 +155,27 @@ struct Dot<'a> {
     angle: f64,
 }
 
-impl Dot<'_> {
+impl Dot {
     /// Whether the peer is still connected.
     fn connected(&self) -> bool {
         self.point.gone.is_none()
     }
 }
 
-/// A run of text with one style.
-type Segment = (String, Style);
+/// How a label's text is coloured: worked out when painted, so a layout kept from an earlier draw
+/// takes the theme and the clock of the draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ink {
+    /// As the peer's dot, bold while connected: the id.
+    Dot,
+    /// Faint.
+    Faint,
+    /// A warning.
+    Warning,
+}
+
+/// A run of text with one colour.
+type Segment = (String, Ink);
 
 /// A line of a label.
 #[derive(Clone, Debug)]
@@ -182,6 +195,9 @@ impl Row {
         i32::try_from(chars).unwrap_or(i32::MAX)
     }
 }
+
+/// A peer's label texts: the id, then the ping and the client where the peer is known.
+type Texts = (Vec<Segment>, Option<(Vec<Segment>, Vec<Segment>)>);
 
 /// A label placed.
 #[derive(Clone, Debug)]
@@ -243,6 +259,45 @@ fn shades<'a>(ctx: &'a Ctx<'_>, kind: Kind) -> &'a Shades {
     }
 }
 
+/// What the star's layout depends on: while it stays the same, the layout of the last draw is
+/// painted again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayoutKey {
+    /// The area's width and height.
+    size: (u16, u16),
+    /// The centre panel's width, which follows its text, such as the block age gaining a digit.
+    centre_width: i32,
+    /// The star's reading: its peers, their pings, clients and lines.
+    generation: u64,
+    /// The chain's height, which the labels count the blocks a peer is behind from.
+    tip: Option<u64>,
+    /// `--hide-addresses`.
+    hide_addresses: bool,
+    /// The symbol set.
+    symbols: Symbols,
+}
+
+/// The star laid out: where the centre panel, the dots, the lines, the labels and the legend go.
+/// Kept between draws while its [`LayoutKey`] stays the same, and painted at every draw, so the
+/// block age, the centre's border and the dots' shades follow the clock.
+#[derive(Debug)]
+pub(in crate::ui) struct Layout {
+    /// What it was laid out for.
+    key: LayoutKey,
+    /// The centre panel's column and row.
+    centre: (i32, i32),
+    /// The cells and what holds them.
+    grid: Grid,
+    /// The dots, by id.
+    dots: Vec<Dot>,
+    /// The legend's column, row, width and height, if a corner was free.
+    legend: Option<(i32, i32, i32, i32)>,
+    /// The labels, by peer.
+    labels: BTreeMap<u64, Placed>,
+    /// The peer that sent the latest block.
+    block_peer: Option<u64>,
+}
+
 /// Draws the star into `area`, with the centre panel's three lines.
 pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     let Some(overview) = ctx.app.overview.as_deref() else { return };
@@ -252,13 +307,33 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     if centre_width + 4 > i32::from(area.width) || CENTRE_HEIGHT + 2 > i32::from(area.height) {
         return;
     }
-    let mut grid = Grid::new(area.width, area.height);
-    let (cx, cy) = (f64::from(area.width) / 2.0, f64::from(area.height) / 2.0);
+    let key = LayoutKey {
+        size: (area.width, area.height),
+        centre_width,
+        generation: overview.peer_list.star().generation(),
+        tip: overview.chain.as_ref().map(|c| c.blocks),
+        hide_addresses: ctx.app.hide_addresses,
+        symbols: ctx.symbols,
+    };
+    let mut kept = ctx.app.view.star.borrow_mut();
+    if kept.as_ref().is_none_or(|layout| layout.key != key) {
+        *kept = Some(lay_out(overview, key));
+    }
+    if let Some(layout) = kept.as_ref() {
+        paint(frame, area, ctx, overview, layout, &centre);
+    }
+}
+
+/// Lays the star out for `key`: the centre panel, the dots, the lines, the legend, the labels.
+fn lay_out(overview: &crate::collector::Overview, key: LayoutKey) -> Layout {
+    let ((width, height), centre_width) = (key.size, key.centre_width);
+    let mut grid = Grid::new(width, height);
+    let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
     let bx = floor(cx - f64::from(centre_width) / 2.0 + 0.5);
     let by = floor(cy - f64::from(CENTRE_HEIGHT) / 2.0 + 0.5);
     grid.block(bx, by, centre_width, CENTRE_HEIGHT);
     let near = (f64::from(centre_width) / 2.0).max(f64::from(CENTRE_HEIGHT)) + 3.0;
-    let far = (f64::from(area.height) - 2.2).min(f64::from(area.width) / 2.0 - 13.0).max(near + 2.0);
+    let far = (f64::from(height) - 2.2).min(f64::from(width) / 2.0 - 13.0).max(near + 2.0);
     let geometry = Geometry {
         x: f64::from(bx) + f64::from(centre_width) / 2.0,
         y: (f64::from(by) + f64::from(CENTRE_HEIGHT) / 2.0) * 2.0,
@@ -284,10 +359,23 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
         grid.block(x, y, width, height);
     }
     let info: HashMap<u64, &PeerInfo> = overview.peer_list.peers().iter().map(|p| (p.id, p)).collect();
-    let tip = overview.chain.as_ref().map(|c| c.blocks);
-    let labels = place_labels(ctx, &mut grid, &dots, &own_lines, &info, tip, block_peer);
+    let labels = place_labels(&mut grid, &dots, &own_lines, &info, key.tip, block_peer);
+    Layout { key, centre: (bx, by), grid, dots, legend, labels, block_peer }
+}
 
-    // Paint: lines, the centre panel, the legend, the labels, and the dots last.
+/// Paints `layout` into `area`: the lines, the centre panel with its `centre` lines, the legend,
+/// the labels, and the dots last.
+fn paint(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &Ctx<'_>,
+    overview: &crate::collector::Overview,
+    layout: &Layout,
+    centre: &[(String, Style)],
+) {
+    let (grid, dots, labels, legend, block_peer) =
+        (&layout.grid, &layout.dots, &layout.labels, layout.legend, layout.block_peer);
+    let ((bx, by), centre_width) = (layout.centre, layout.key.centre_width);
     let buffer = frame.buffer_mut();
     let colors = &ctx.theme.star;
     let line_style = |activity: Activity| {
@@ -368,7 +456,13 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
         }
     }
     let buffer = frame.buffer_mut();
-    for placed in labels.values() {
+    for (id, placed) in labels {
+        // The id takes its dot's shade for the dot's age now, bold while connected.
+        let dot = dots.binary_search_by_key(id, |dot| dot.id).ok().and_then(|i| dots.get(i));
+        let id_style = dot.map_or(ctx.styles.faint, |dot| {
+            let (_, style) = dot_look(ctx, dot, block_peer);
+            if dot.connected() { style.add_modifier(Modifier::BOLD) } else { style }
+        });
         for row in &placed.rows {
             let len = row.len();
             for i in [-1, len] {
@@ -378,22 +472,27 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
                 }
             }
             let mut x = row.x;
-            for (text, style) in &row.segments {
+            for (text, ink) in &row.segments {
+                let style = match ink {
+                    Ink::Dot => id_style,
+                    Ink::Faint => ctx.styles.faint,
+                    Ink::Warning => ctx.styles.warning,
+                };
                 for ch in text.chars() {
-                    put(buffer, x, row.y, ch.encode_utf8(&mut [0; 4]), *style);
+                    put(buffer, x, row.y, ch.encode_utf8(&mut [0; 4]), style);
                     x += 1;
                 }
             }
         }
     }
-    for dot in &dots {
+    for dot in dots {
         let (symbol, style) = dot_look(ctx, dot, block_peer);
         put(buffer, dot.x, dot.y, symbol, style);
     }
 }
 
 /// The centre panel's lines: the height, the last block's age and the connections.
-fn centre_lines(ctx: &Ctx<'_>) -> Vec<Segment> {
+fn centre_lines(ctx: &Ctx<'_>) -> Vec<(String, Style)> {
     let overview = ctx.app.overview.as_deref();
     let height = overview.and_then(|o| o.chain.as_ref()).map_or_else(|| "–".to_owned(), |c| format::count(c.blocks));
     // Counted from when the tip moved, as the border's colour is, so the two agree. The block's
@@ -409,9 +508,9 @@ fn centre_lines(ctx: &Ctx<'_>) -> Vec<Segment> {
     vec![(height, ctx.styles.strong), (age, ctx.styles.faint), (connections, ctx.styles.faint)]
 }
 
-/// The dots: each at its angle and distance, moved aside along its circle while the cell or one
-/// beside it is taken. Dots that fall outside are left out.
-fn place_dots<'a>(grid: &mut Grid, points: &'a BTreeMap<u64, Point>, at: Geometry) -> Vec<Dot<'a>> {
+/// The dots, in id order: each at its angle and distance, moved aside along its circle while the
+/// cell or one beside it is taken. Dots that fall outside are left out.
+fn place_dots(grid: &mut Grid, points: &BTreeMap<u64, Point>, at: Geometry) -> Vec<Dot> {
     let mut dots = Vec::new();
     for (&id, point) in points {
         let start = point.angle * std::f64::consts::TAU;
@@ -438,25 +537,24 @@ fn place_dots<'a>(grid: &mut Grid, points: &'a BTreeMap<u64, Point>, at: Geometr
         if let Some(cell) = grid.index(x, y).and_then(|i| grid.dots.get_mut(i)) {
             *cell = true;
         }
-        dots.push(Dot { id, point, x, y, angle });
+        dots.push(Dot { id, point: *point, x, y, angle });
     }
     dots
 }
 
 /// The connected peers' lines in braille dots, from the centre panel's border to just short of the
-/// dot; where lines cross, the stronger colours the cell. Returns each peer's cells.
+/// dot; where lines cross, the stronger colours the cell. Returns each peer's cells, in order.
 fn draw_lines(
     grid: &mut Grid,
-    dots: &[Dot<'_>],
+    dots: &[Dot],
     at: Geometry,
     activity: &dyn Fn(u64) -> Activity,
-) -> HashMap<u64, HashSet<usize>> {
+) -> HashMap<u64, Vec<usize>> {
     let mut own = HashMap::new();
-    let mut order: Vec<(Activity, &Dot<'_>)> =
-        dots.iter().filter(|d| d.connected()).map(|d| (activity(d.id), d)).collect();
+    let mut order: Vec<(Activity, &Dot)> = dots.iter().filter(|d| d.connected()).map(|d| (activity(d.id), d)).collect();
     order.sort_by_key(|(activity, dot)| (*activity, dot.id));
     for (level, dot) in order {
-        let mut mine = HashSet::new();
+        let mut mine = Vec::new();
         let (ex, ey) = (f64::from(dot.x) + 0.5, (f64::from(dot.y) + 0.5) * 2.0);
         let (dx, dy) = (ex - at.x, ey - at.y);
         let len = dx.hypot(dy);
@@ -476,7 +574,7 @@ fn draw_lines(
                 continue;
             }
             let Some(i) = grid.index(x, y) else { continue };
-            mine.insert(i);
+            mine.push(i);
             let column = usize::try_from(px.rem_euclid(2)).unwrap_or(0);
             let row = usize::try_from(py.rem_euclid(4)).unwrap_or(0);
             let bit = BRAILLE.get(column).and_then(|c| c.get(row)).copied().unwrap_or(0);
@@ -487,6 +585,8 @@ fn draw_lines(
                 *cell = Some(cell.map_or(level, |was| was.max(level)));
             }
         }
+        mine.sort_unstable();
+        mine.dedup();
         own.insert(dot.id, mine);
     }
     own
@@ -549,7 +649,7 @@ fn dot_symbols(symbols: Symbols) -> (&'static str, &'static str) {
 }
 
 /// A dot's symbol and style: its type's shade for its age, or the shade of a peer gone.
-fn dot_look(ctx: &Ctx<'_>, dot: &Dot<'_>, block_peer: Option<u64>) -> (&'static str, Style) {
+fn dot_look(ctx: &Ctx<'_>, dot: &Dot, block_peer: Option<u64>) -> (&'static str, Style) {
     let (connected, gone) = dot_symbols(ctx.symbols);
     match dot.point.gone {
         None => {
@@ -561,7 +661,7 @@ fn dot_look(ctx: &Ctx<'_>, dot: &Dot<'_>, block_peer: Option<u64>) -> (&'static 
 }
 
 /// The order labels are placed in: the latest block's peer, then by type, then the oldest.
-fn label_rank(dot: &Dot<'_>, block_peer: Option<u64>) -> (u8, u64, u64) {
+fn label_rank(dot: &Dot, block_peer: Option<u64>) -> (u8, u64, u64) {
     let rank = match dot.point.kind {
         _ if block_peer == Some(dot.id) => 0,
         Kind::Full => 1,
@@ -576,48 +676,47 @@ fn label_rank(dot: &Dot<'_>, block_peer: Option<u64>) -> (u8, u64, u64) {
 /// The labels, placed in three passes: every connected peer's id, then the ids grown into more
 /// lines, then the disconnected peers' ids.
 fn place_labels(
-    ctx: &Ctx<'_>,
     grid: &mut Grid,
-    dots: &[Dot<'_>],
-    own_lines: &HashMap<u64, HashSet<usize>>,
+    dots: &[Dot],
+    own_lines: &HashMap<u64, Vec<usize>>,
     info: &HashMap<u64, &PeerInfo>,
     tip: Option<u64>,
     block_peer: Option<u64>,
 ) -> BTreeMap<u64, Placed> {
     let mut placed: BTreeMap<u64, Placed> = BTreeMap::new();
-    let mut candidates: Vec<&Dot<'_>> = dots.iter().filter(|d| d.connected()).collect();
+    let mut candidates: Vec<&Dot> = dots.iter().filter(|d| d.connected()).collect();
     candidates.sort_by_key(|d| label_rank(d, block_peer));
-    let id_segments = |dot: &Dot<'_>| -> Vec<Segment> {
-        let (_, style) = dot_look(ctx, dot, block_peer);
-        let style = if dot.connected() { style.add_modifier(Modifier::BOLD) } else { style };
-        vec![(format!("#{}", dot.id), style)]
-    };
-    let variants = |dot: &Dot<'_>, right: bool, lines: usize| -> Vec<Vec<Row>> {
-        let id = id_segments(dot);
+    // Each peer's texts, made once for all the places tried: the id, then the ping and the client
+    // where the peer is known.
+    let texts: HashMap<u64, Texts> = dots
+        .iter()
+        .map(|dot| {
+            let more = info.get(&dot.id).map(|peer| {
+                let client = format!(
+                    "{} {} {}",
+                    peers::client_short(&peer.subver),
+                    peers::network_short(&peer.network),
+                    if peer.transport_protocol_type == "v2" { "v2" } else { "v1" }
+                );
+                (ping_segments(peer, tip), vec![(client, Ink::Faint)])
+            });
+            (dot.id, (vec![(format!("#{}", dot.id), Ink::Dot)], more))
+        })
+        .collect();
+    let id_segments = |dot: &Dot| texts.get(&dot.id).map(|(id, _)| id.clone()).unwrap_or_default();
+    let variants = |dot: &Dot, right: bool, lines: usize| -> Vec<Vec<Row>> {
+        let Some((id, more)) = texts.get(&dot.id) else { return Vec::new() };
         let id_len = Row { x: 0, y: 0, segments: id.clone() }.len();
         let x = if right { dot.x + 1 } else { dot.x - id_len };
         let row = |segments: Vec<Segment>, y: i32| Row { x, y, segments };
-        let base = row(id, dot.y);
-        let Some(peer) = info.get(&dot.id) else { return vec![vec![base]] };
-        if lines == 0 {
-            return vec![vec![base]];
-        }
-        let ping = ping_segments(ctx, peer, tip);
+        let base = row(id.clone(), dot.y);
+        let Some((ping, client)) = more.as_ref().filter(|_| lines > 0) else { return vec![vec![base]] };
         if lines == 1 {
-            return vec![vec![base.clone(), row(ping.clone(), dot.y + 1)], vec![row(ping, dot.y - 1), base]];
+            return vec![vec![base.clone(), row(ping.clone(), dot.y + 1)], vec![row(ping.clone(), dot.y - 1), base]];
         }
-        let client = vec![(
-            format!(
-                "{} {} {}",
-                peers::client_short(&peer.subver),
-                peers::network_short(&peer.network),
-                if peer.transport_protocol_type == "v2" { "v2" } else { "v1" }
-            ),
-            ctx.styles.faint,
-        )];
         vec![
             vec![base.clone(), row(ping.clone(), dot.y + 1), row(client.clone(), dot.y + 2)],
-            vec![row(client, dot.y - 2), row(ping, dot.y - 1), base],
+            vec![row(client.clone(), dot.y - 2), row(ping.clone(), dot.y - 1), base],
         ]
     };
     // Pass 1: ids beside the dots, on the outer side first; else just above or below.
@@ -661,7 +760,7 @@ fn place_labels(
         }
     }
     // Pass 3: the disconnected peers' ids, the latest gone first.
-    let mut gone: Vec<&Dot<'_>> = dots.iter().filter(|d| !d.connected()).collect();
+    let mut gone: Vec<&Dot> = dots.iter().filter(|d| !d.connected()).collect();
     gone.sort_by_key(|d| std::cmp::Reverse((d.point.gone, d.id)));
     for dot in gone {
         let outward = dot.angle.sin() >= 0.0;
@@ -678,18 +777,18 @@ fn place_labels(
 }
 
 /// A label's second line: `out` or `in`, the last ping, and how many blocks the peer is behind.
-fn ping_segments(ctx: &Ctx<'_>, peer: &PeerInfo, tip: Option<u64>) -> Vec<Segment> {
+fn ping_segments(peer: &PeerInfo, tip: Option<u64>) -> Vec<Segment> {
     let ping = match peer.pingtime {
         Some(seconds) if seconds < 1.0 => format!("{:.0}ms", seconds * 1000.0),
         Some(seconds) => format!("{seconds:.1}s"),
         None => "–".to_owned(),
     };
-    let mut segments = vec![(format!("{} {ping}", if peer.inbound { "in" } else { "out" }), ctx.styles.faint)];
+    let mut segments = vec![(format!("{} {ping}", if peer.inbound { "in" } else { "out" }), Ink::Faint)];
     let synced = u64::try_from(peer.synced_blocks).ok();
     if let (Some(tip), Some(synced)) = (tip, synced)
         && tip > synced
     {
-        segments.push((format!(" -{}", tip - synced), ctx.styles.warning));
+        segments.push((format!(" -{}", tip - synced), Ink::Warning));
     }
     segments
 }
@@ -697,7 +796,7 @@ fn ping_segments(ctx: &Ctx<'_>, peer: &PeerInfo, tip: Option<u64>) -> Vec<Segmen
 /// Whether `rows` can be `dot`'s label: inside the star, two blank cells from another label on the
 /// row, a cell from any other dot, over no blocked cell or the peer's own line, and with the rows
 /// above and below free of other labels when it has more than one line.
-fn fits(grid: &Grid, own_lines: &HashMap<u64, HashSet<usize>>, dot: &Dot<'_>, rows: &[Row]) -> bool {
+fn fits(grid: &Grid, own_lines: &HashMap<u64, Vec<usize>>, dot: &Dot, rows: &[Row]) -> bool {
     let own = own_lines.get(&dot.id);
     let several = rows.len() > 1;
     rows.iter().all(|row| {
@@ -716,7 +815,8 @@ fn fits(grid: &Grid, own_lines: &HashMap<u64, HashSet<usize>>, dot: &Dot<'_>, ro
             if grid.is_dot(x, y) && (x, y) != (dot.x, dot.y) {
                 return false;
             }
-            let on_own_line = grid.index(x, y).is_some_and(|k| own.is_some_and(|cells| cells.contains(&k)));
+            let on_own_line =
+                grid.index(x, y).is_some_and(|k| own.is_some_and(|cells| cells.binary_search(&k).is_ok()));
             if (0..len).contains(&i) && ((grid.is_blocked(x, y) && !grid.is_dot(x, y)) || on_own_line) {
                 return false;
             }
@@ -741,4 +841,153 @@ fn claim(grid: &mut Grid, placed: &mut BTreeMap<u64, Placed>, id: u64, rows: Vec
     }
     mark(&rows, Some(id));
     placed.insert(id, Placed { rows, right });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+
+    use super::*;
+    use crate::collector::Collector;
+    use crate::rpc::sim::SimulatedNode;
+    use crate::ui::app::{App, Screen};
+    use crate::ui::term::Depth;
+    use crate::ui::theme::{Source, Theme};
+
+    /// The overview after a minute of a simulated node.
+    fn app() -> App {
+        let start = 1_800_000_000;
+        let clock = Arc::new(AtomicU64::new(start));
+        let read = Arc::clone(&clock);
+        let mut collector = Collector::new(SimulatedNode::new(start, Arc::new(move || read.load(Ordering::SeqCst))));
+        collector.show(Screen::Overview, Duration::ZERO);
+        for second in 0..60 {
+            clock.fetch_add(1, Ordering::SeqCst);
+            collector.step(Duration::from_secs(second), clock.load(Ordering::SeqCst));
+        }
+        let mut app = App { screen: Screen::Overview, ..App::default() };
+        app.overview = Some(Box::new(collector.overview().clone()));
+        app.now = clock.load(Ordering::SeqCst);
+        app
+    }
+
+    /// The star of `app` drawn in `width` × `height` with `symbols`.
+    fn star(app: &App, width: u16, height: u16, symbols: Symbols) -> Buffer {
+        let theme = Theme::new(&Source::Terminal, Depth::C256, &Default::default());
+        let ctx = Ctx { app, theme: &theme, styles: theme.styles(), symbols, now: app.now };
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, frame.area(), &ctx)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// Whether `buffer` shows a label.
+    fn labelled(buffer: &Buffer) -> bool {
+        buffer.content().iter().any(|cell| cell.symbol() == "#")
+    }
+
+    /// What the kept layout was laid out for.
+    fn key(app: &App) -> LayoutKey {
+        app.view.star.borrow().as_ref().unwrap().key
+    }
+
+    /// Takes the labels out of the kept layout: a draw that keeps it shows none.
+    fn forget_labels(app: &App) {
+        app.view.star.borrow_mut().as_mut().unwrap().labels.clear();
+    }
+
+    /// The layout is kept while what it depends on stays the same, and laid out again when any of
+    /// it changes: the size, the symbols, `--hide-addresses`, the tip, a new reading of the peers,
+    /// the centre panel's width.
+    #[test]
+    fn layout_kept_until_its_inputs_change() {
+        let mut app = app();
+        assert!(labelled(&star(&app, 120, 40, Symbols::Braille)));
+        forget_labels(&app);
+        assert!(!labelled(&star(&app, 120, 40, Symbols::Braille)));
+        let first = key(&app);
+
+        assert!(labelled(&star(&app, 121, 40, Symbols::Braille)));
+        forget_labels(&app);
+        assert!(labelled(&star(&app, 120, 40, Symbols::Tty)));
+        assert_eq!(key(&app), LayoutKey { symbols: Symbols::Tty, ..first });
+        forget_labels(&app);
+
+        app.hide_addresses = true;
+        assert!(labelled(&star(&app, 120, 40, Symbols::Tty)));
+        assert_eq!(key(&app), LayoutKey { symbols: Symbols::Tty, hide_addresses: true, ..first });
+        forget_labels(&app);
+
+        let overview = app.overview.as_mut().unwrap();
+        let tip = overview.chain.as_mut().unwrap();
+        tip.blocks += 1;
+        let tip = Some(tip.blocks);
+        assert!(labelled(&star(&app, 120, 40, Symbols::Tty)));
+        assert_eq!(key(&app), LayoutKey { symbols: Symbols::Tty, hide_addresses: true, tip, ..first });
+        forget_labels(&app);
+
+        let list = Arc::make_mut(&mut app.overview.as_mut().unwrap().peer_list);
+        list.update(list.peers().to_vec(), 1000.0, app.now);
+        let generation = list.star().generation();
+        assert!(labelled(&star(&app, 120, 40, Symbols::Tty)));
+        assert_eq!(key(&app), LayoutKey { symbols: Symbols::Tty, hide_addresses: true, tip, generation, ..first });
+        forget_labels(&app);
+
+        app.overview.as_mut().unwrap().network.as_mut().unwrap().connections_out = 1000;
+        assert!(labelled(&star(&app, 120, 40, Symbols::Tty)));
+        assert!(key(&app).centre_width > first.centre_width);
+    }
+
+    /// A kept layout is painted for the clock of the draw: the block age counts on, the centre's
+    /// border is lit for a while after a new block and then not, and the dots take the shade of
+    /// their connection's age.
+    #[test]
+    fn kept_layout_follows_the_clock() {
+        let mut app = app();
+        let theme = Theme::new(&Source::Terminal, Depth::C256, &Default::default());
+        let text = |buffer: &Buffer| buffer.content().iter().map(|cell| cell.symbol()).collect::<String>();
+        app.overview.as_mut().unwrap().new_block_at = Some(app.now - 2);
+        let lit = star(&app, 120, 40, Symbols::Braille);
+        let first = key(&app);
+        let (bx, by) = app.view.star.borrow().as_ref().unwrap().centre;
+        let border = |buffer: &Buffer| buffer[(u16::try_from(bx).unwrap(), u16::try_from(by).unwrap())].fg;
+        assert!(text(&lit).contains("2s ago") && app.view.ticking.get());
+        assert_eq!(Some(border(&lit)), fg(theme.star.line_block).fg);
+
+        // Drawn again from the kept layout: still lit, and asking for the next second.
+        app.view.ticking.set(false);
+        app.now += 1;
+        let still = star(&app, 120, 40, Symbols::Braille);
+        assert_eq!(key(&app), first);
+        assert!(text(&still).contains("3s ago") && app.view.ticking.get());
+        assert_eq!(Some(border(&still)), fg(theme.star.line_block).fg);
+        app.now += 8;
+        let unlit = star(&app, 120, 40, Symbols::Braille);
+        assert_eq!(key(&app), first);
+        assert!(text(&unlit).contains("11s ago"));
+        assert_eq!(Some(border(&unlit)), fg(theme.accent.chain).fg);
+
+        // Two days on, every connected peer's dot is at its strongest shade.
+        app.now += 2 * 86_400;
+        let later = star(&app, 120, 40, Symbols::Braille);
+        let layout = app.view.star.borrow();
+        let layout = layout.as_ref().unwrap();
+        assert_eq!(layout.key.generation, first.generation);
+        let shade = |buffer: &Buffer, dot: &Dot| {
+            let cell = &buffer[(u16::try_from(dot.x).unwrap(), u16::try_from(dot.y).unwrap())];
+            (Some(cell.fg), cell.modifier)
+        };
+        let connected: Vec<&Dot> = layout.dots.iter().filter(|dot| dot.connected()).collect();
+        assert!(connected.iter().any(|dot| shade(&unlit, dot) != shade(&later, dot)));
+        let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now: app.now };
+        for dot in connected {
+            let strongest = shade_style(shades(&ctx, dot.point.kind).at(3));
+            assert_eq!(shade(&later, dot), (strongest.fg, strongest.add_modifier));
+        }
+    }
 }

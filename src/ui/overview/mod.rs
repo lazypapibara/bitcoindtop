@@ -19,7 +19,7 @@
 //! Panels that don't fit leave in this order: Networks, Mempool, Traffic, Network, System, Bitcoin
 //! Core. An error of the last quarter of an hour shows as a banner above everything.
 
-mod star;
+pub(super) mod star;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;

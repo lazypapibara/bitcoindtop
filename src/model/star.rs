@@ -21,6 +21,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::rpc::types::PeerInfo;
 
@@ -86,7 +87,12 @@ pub struct Star {
     highest: Option<u64>,
     /// When the last reading was made, seconds since 1970.
     read_at: Option<u64>,
+    /// Which reading this is, unique among every star's readings; 0 before the first.
+    generation: u64,
 }
+
+/// The last generation given to a star's reading.
+static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
 impl Star {
     /// Each peer by id, connected and recently disconnected.
@@ -104,8 +110,15 @@ impl Star {
         self.block.map(|(id, _)| id)
     }
 
+    /// Which reading the star shows: every reading of every star gets its own, so a star that
+    /// shows the same generation as before shows the same reading.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Takes a new reading, `current`, made `unix` seconds since 1970, after `previous`.
     pub fn update(&mut self, previous: &[PeerInfo], current: &[PeerInfo], unix: u64) {
+        self.generation = GENERATIONS.fetch_add(1, AtomicOrdering::Relaxed).wrapping_add(1);
         // A restarted node keeps none of its connections: one still there, same id and connection
         // time, means the node ran on.
         let continues = current.iter().any(|p| self.points.get(&p.id).is_some_and(|point| point.since == p.conntime));
@@ -296,6 +309,21 @@ mod tests {
         star.update(&peers, &more, 5002);
         assert_eq!(star.points()[&9].angle, 0.125);
         assert_eq!(star.points()[&2].angle, 0.5);
+    }
+
+    /// Every reading of every star has its own generation, even one that changes nothing; a star
+    /// not read yet has 0.
+    #[test]
+    fn generations() {
+        let (mut one, mut other) = (Star::default(), Star::default());
+        assert_eq!((one.generation(), other.generation()), (0, 0));
+        let peers = vec![peer(1, "inbound", Some(0.1), 0, 0)];
+        one.update(&[], &peers, 5000);
+        other.update(&[], &peers, 5000);
+        let first = one.generation();
+        assert!(first != 0 && other.generation() != first);
+        one.update(&peers, &peers, 5000);
+        assert!(one.generation() != first && one.generation() != other.generation());
     }
 
     /// Distance follows the ping, unknown pings last.

@@ -213,6 +213,9 @@ pub struct ViewState {
     /// in seconds, so the next second needs a frame too; otherwise frames come with the data, a
     /// key, a new minute or the data going stale.
     pub ticking: Cell<bool>,
+    /// The overview's star as last laid out, painted again while what it was laid out for stays
+    /// the same.
+    pub(super) star: RefCell<Option<super::overview::star::Layout>>,
 }
 
 /// The state the screens are drawn from.
