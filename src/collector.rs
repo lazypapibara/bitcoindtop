@@ -177,8 +177,8 @@ pub struct Overview {
     pub mining: Option<MiningInfo>,
     /// The tip block.
     pub last_block: Option<LastBlock>,
-    /// When the tip last moved to a new block, seconds since 1970; not at the first read, nor
-    /// during the initial download, when blocks come by the thousand.
+    /// When the tip moved to the block it is now, seconds since 1970; none for a tip found by the
+    /// first read or reached during the initial download, when blocks come by the thousand.
     pub new_block_at: Option<u64>,
     /// The recent blocks, newest first: the tip always, older ones read while the Blocks
     /// screen is open. Shared, since every update carries it and it changes once a block.
@@ -500,9 +500,7 @@ impl<R: Rpc> Collector<R> {
                 (Some((from, old)), Some(_)) if !initial_download => Some((*from, self.moved(*from, old, height))),
                 _ => None,
             };
-            if moved.is_some() {
-                self.overview.new_block_at = Some(unix);
-            }
+            self.overview.new_block_at = moved.is_some().then_some(unix);
             self.tip_reads = 0;
             self.read_tip(height, &hash);
             self.per_block(height, tip_time);
