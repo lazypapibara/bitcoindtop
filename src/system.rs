@@ -251,7 +251,9 @@ const COMMAND_LINE_BYTES: u64 = crate::limits::COMMAND_BYTES as u64 + 1;
 /// a program that rewrites its title puts them after a space. `None` for an empty one, such as a
 /// kernel thread's.
 pub fn parse_cmdline(bytes: &[u8]) -> Option<String> {
-    let first = bytes.split(|&b| b == 0).next()?;
+    // Cut at the first NUL or ASCII space before anything is converted, so a copy made to replace
+    // invalid UTF-8, which nothing wipes, holds the program's name and none of what follows it.
+    let first = bytes.split(|&b| b == 0 || b.is_ascii_whitespace()).next()?;
     let text = String::from_utf8_lossy(first);
     let program = text.split(char::is_whitespace).next().unwrap_or_default();
     let end = program.floor_char_boundary(crate::limits::COMMAND_BYTES);
@@ -444,8 +446,8 @@ impl Reader {
             .into_iter()
             .map(|(mut process, stat)| {
                 let path = format!("/proc/{}/cmdline", process.pid);
-                // Only as much as the program's name can take, so the arguments after it, which may
-                // hold passwords, are rarely read at all; what is read is wiped.
+                // Only as much as the program's name can take: the arguments after it may hold
+                // passwords, so the read is bounded and wiped when dropped.
                 let line = crate::io::read_file_start(std::path::Path::new(&path), COMMAND_LINE_BYTES).ok();
                 process.command =
                     line.as_deref().and_then(|l| parse_cmdline(l)).unwrap_or_else(|| format!("[{}]", stat.name));
@@ -630,6 +632,12 @@ broken line
         assert_eq!(parse_cmdline(b"sshd: user [priv] -p secret"), Some("sshd:".to_owned()));
         assert_eq!(parse_cmdline(b""), None);
         assert_eq!(parse_cmdline(b"\0\0"), None);
+        // A title cut inside a character, with no NUL: the name alone, whatever follows it.
+        let mut cut = b"prog: secret ".to_vec();
+        cut.extend("é".repeat(150).as_bytes().get(..299).unwrap());
+        assert_eq!(parse_cmdline(&cut), Some("prog:".to_owned()));
+        assert_eq!(parse_cmdline(b"prog\xc3\0args"), Some("prog\u{fffd}".to_owned()));
+        assert_eq!(parse_cmdline("prog\u{a0}arg".as_bytes()), Some("prog".to_owned()));
         let long = vec![b'a'; 1000];
         assert_eq!(parse_cmdline(&long).map(|p| p.len()), Some(crate::limits::COMMAND_BYTES));
     }
