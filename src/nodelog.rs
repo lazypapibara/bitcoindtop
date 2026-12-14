@@ -15,6 +15,7 @@
 // Code reading outside input: no unchecked arithmetic.
 #![deny(clippy::arithmetic_side_effects)]
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
@@ -359,6 +360,11 @@ pub fn mask(text: &str) -> String {
     /// Passes at most; each hides at least one address, and real lines need one or two.
     const PASSES: usize = 32;
     let mut current = mask_once(text);
+    // A pass that changes nothing would change nothing the next time either: most lines have no
+    // address, and stop here.
+    if current == text {
+        return current;
+    }
     for _ in 1..PASSES {
         let next = mask_once(&current);
         if next == current {
@@ -398,11 +404,16 @@ const ADDRESS_PIECES: usize = 9;
 /// as an IPv6 prefix does; or, past any `[` that opens it and any `.`, `:` or `]` that ends it, each
 /// longest run of its colon-separated pieces that is an address, from the left, as in
 /// `peer:203.0.113.7`, `203.0.113.7:8333:8333` or `203.0.113.7:203.0.113.8`.
-fn mask_word(word: &str) -> String {
+fn mask_word(word: &str) -> Cow<'_, str> {
+    // Every address has a dot or a colon, except an onion or I2P key without its suffix, 56 or 52
+    // characters: a word with neither, of another length, is most of a line and has none.
+    if !word.contains(['.', ':']) && !matches!(word.trim_start_matches('[').trim_end_matches(']').len(), 52 | 56) {
+        return Cow::Borrowed(word);
+    }
     let has_text = |text: &str| text.chars().any(|c| c.is_ascii_alphanumeric());
     // A word of colons alone, such as `::`, is punctuation, not the unspecified address.
     if has_text(word) && is_address(word) {
-        return HIDDEN.to_owned();
+        return Cow::Borrowed(HIDDEN);
     }
     let opened = word.find(|c| c != '[').unwrap_or(word.len());
     let (lead, rest) = word.split_at_checked(opened).unwrap_or(("", word));
@@ -432,7 +443,7 @@ fn mask_word(word: &str) -> String {
             }
         }
     }
-    format!("{lead}{}{tail}", out.join(":"))
+    Cow::Owned(format!("{lead}{}{tail}", out.join(":")))
 }
 
 /// Whether `word` is an address, with or without a port.
@@ -577,6 +588,11 @@ mod tests {
             assert_eq!(mask(&mask(line)), mask(line), "{line}");
         }
         assert_eq!(&*event_text("Cannot connect to 127.0.0.1:7656", false), "Cannot connect to 127.0.0.1:7656");
+        // Keys without their suffix, bracketed too, are found by their length; a line with no
+        // address comes back as it was.
+        assert_eq!(mask(&format!("[{}] {}", "c".repeat(52), "d".repeat(56))), "(hidden) (hidden)");
+        assert_eq!(mask(&"e".repeat(53)), "e".repeat(53));
+        assert_eq!(mask("UpdateTip: new best height=975537"), "UpdateTip: new best height=975537");
     }
 
     /// An address after a label and a colon, an IPv6 prefix, and an address with two ports are
