@@ -4,7 +4,7 @@
 //! - A dot keeps its angle while the peer stays; its distance follows the last ping, fastest
 //!   nearest. A dot that would land on another moves aside along its circle.
 //! - Dots take the connection type's colour, paler for younger connections. A peer gone in the
-//!   last ten minutes is a hollow dot without a line.
+//!   last minute is a hollow dot without a line.
 //! - Lines are orange to the peer of the latest block, cyan to peers that sent new transactions
 //!   since the last reading, faint otherwise, and stop at the centre panel and short of the dot.
 //!   Where lines share a cell, it shows only the strongest one's dots, as a cell has one colour.

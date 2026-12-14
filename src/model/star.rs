@@ -6,7 +6,7 @@
 //!   take theirs in id order. So a dot never moves round the circle, and new ones spread out.
 //! - **Distance**: the connected peers ranked by their last ping, fastest nearest, those not pinged
 //!   yet last; the square root of the rank spreads them evenly over the disc's area.
-//! - **Disconnected peers** keep their place for ten minutes from the last reading that found them
+//! - **Disconnected peers** keep their place for a minute from the last reading that found them
 //!   connected, as a hollow dot; only the latest [`MOST_GONE`] do, so a node that churns through
 //!   peers can't fill the star. Peers aren't read while other screens are open, so those that left
 //!   meanwhile count from before, and the ones long gone don't show as just gone.
@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use crate::rpc::types::PeerInfo;
 
 /// How long a disconnected peer stays on the star, in seconds.
-pub const GONE_FOR: u64 = 600;
+pub const GONE_FOR: u64 = 60;
 
 /// The most disconnected peers the star keeps; the ones gone longest leave first.
 pub const MOST_GONE: usize = 256;
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(distance(3), (0.5_f64 / 4.0).sqrt());
     }
 
-    /// Disconnected peers stay ten minutes from when they were last seen, keeping their angle; a
+    /// Disconnected peers stay a minute from when they were last seen, keeping their angle; a
     /// newcomer avoids them.
     #[test]
     fn gone_peers() {
@@ -357,9 +357,9 @@ mod tests {
         star.update(&one, &again, 5006);
         assert_eq!(star.points()[&3].angle, 0.25);
         assert_eq!(star.points()[&3].kind, Kind::Other);
-        star.update(&again, &again, 5000 + GONE_FOR);
+        star.update(&again, &again, 5060);
         assert!(star.points().contains_key(&2));
-        star.update(&again, &again, 5000 + GONE_FOR + 1);
+        star.update(&again, &again, 5061);
         assert!(!star.points().contains_key(&2));
     }
 
