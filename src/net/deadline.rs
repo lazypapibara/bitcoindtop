@@ -21,12 +21,13 @@ pub struct Deadline<S> {
     inner: S,
     /// When the request must be over.
     until: Instant,
-    /// How long one read may wait, as the caller set it.
+    /// How long one read or write may wait, as the caller set it.
     per_read: Duration,
 }
 
 impl<S: Stream> Deadline<S> {
-    /// `inner`, which must finish within `total` from now; reads wait at most `per_read` each.
+    /// `inner`, which must finish within `total` from now; reads and writes wait at most `per_read`
+    /// each.
     pub fn new(inner: S, total: Duration, per_read: Duration) -> Self {
         // A deadline past what the clock can hold has already passed: the request fails at once.
         let until = Instant::now().checked_add(total).unwrap_or_else(Instant::now);
@@ -48,8 +49,32 @@ impl<S: Stream> Read for Deadline<S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let wait = self.per_read.min(self.left()?);
         self.inner.set_read_timeout(Some(wait))?;
-        match self.inner.read(buffer) {
-            // A socket's read timeout shows as WouldBlock on some systems: say what it is.
+        let read = self.inner.read(buffer);
+        self.timed_out(read)
+    }
+}
+
+impl<S: Stream> Write for Deadline<S> {
+    /// Writes with the smaller of the per-read timeout and the time left, as [`Read::read`] waits:
+    /// a server that stops taking bytes can't hold the request past its deadline.
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let wait = self.per_read.min(self.left()?);
+        self.inner.set_write_timeout(Some(wait))?;
+        let written = self.inner.write(buffer);
+        self.timed_out(written)
+    }
+
+    /// Flushes the connection.
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<S: Stream> Deadline<S> {
+    /// `result`, with a socket timeout said as what it is: some systems report it as
+    /// `WouldBlock`, and the message tells a request over its limit from a server that went quiet.
+    fn timed_out(&self, result: io::Result<usize>) -> io::Result<usize> {
+        match result {
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
                 let what = if self.left().is_err() {
                     "the request took longer than its time limit"
@@ -61,22 +86,7 @@ impl<S: Stream> Read for Deadline<S> {
             other => other,
         }
     }
-}
 
-impl<S: Stream> Write for Deadline<S> {
-    /// Writes, refusing once the deadline has passed.
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.left()?;
-        self.inner.write(buffer)
-    }
-
-    /// Flushes the connection.
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-impl<S: Stream> Deadline<S> {
     /// Sets how long one read may wait, within the deadline.
     pub fn set_per_read(&mut self, timeout: Duration) {
         self.per_read = timeout;
@@ -94,8 +104,19 @@ mod tests {
     struct Trickle {
         /// The timeout the last read was given.
         last_timeout: Cell<Option<Duration>>,
+        /// The timeout the last write was given.
+        last_write_timeout: Cell<Option<Duration>>,
+        /// Whether writes fail as a socket's write timeout does on some systems.
+        stalled: bool,
         /// Bytes read so far.
         sent: usize,
+    }
+
+    impl Trickle {
+        /// A connection that takes every write.
+        fn new() -> Self {
+            Self { last_timeout: Cell::new(None), last_write_timeout: Cell::new(None), stalled: false, sent: 0 }
+        }
     }
 
     impl Read for Trickle {
@@ -112,8 +133,11 @@ mod tests {
     }
 
     impl Write for Trickle {
-        /// Takes everything.
+        /// Takes everything, unless stalled.
         fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            if self.stalled {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock));
+            }
             Ok(buffer.len())
         }
 
@@ -129,12 +153,18 @@ mod tests {
             self.last_timeout.set(timeout);
             Ok(())
         }
+
+        /// Remembers the timeout.
+        fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            self.last_write_timeout.set(timeout);
+            Ok(())
+        }
     }
 
     /// A server that trickles bytes forever is cut off at the deadline, however short each wait.
     #[test]
     fn slow_drip_is_cut_off() {
-        let trickle = Trickle { last_timeout: Cell::new(None), sent: 0 };
+        let trickle = Trickle::new();
         let mut stream = Deadline::new(trickle, Duration::from_millis(60), Duration::from_secs(30));
         let started = Instant::now();
         let mut sink = Vec::new();
@@ -150,7 +180,7 @@ mod tests {
     /// Within the deadline, reads keep the per-read timeout.
     #[test]
     fn per_read_timeout_kept() {
-        let trickle = Trickle { last_timeout: Cell::new(None), sent: 0 };
+        let trickle = Trickle::new();
         let mut stream = Deadline::new(trickle, Duration::from_secs(60), Duration::from_secs(5));
         let mut byte = [0_u8; 1];
         assert_eq!(stream.read(&mut byte).unwrap(), 1);
@@ -158,5 +188,21 @@ mod tests {
         stream.set_per_read(Duration::from_secs(1));
         assert_eq!(stream.read(&mut byte).unwrap(), 1);
         assert_eq!(stream.inner.last_timeout.get(), Some(Duration::from_secs(1)));
+    }
+
+    /// A write waits at most the time left when that is shorter than the per-read timeout, and a
+    /// write that times out says so as a read does.
+    #[test]
+    fn writes_keep_to_the_deadline() {
+        let mut stream = Deadline::new(Trickle::new(), Duration::from_secs(2), Duration::from_secs(30));
+        assert_eq!(stream.write(b"x").unwrap(), 1);
+        assert!(stream.inner.last_write_timeout.get().is_some_and(|t| t <= Duration::from_secs(2)));
+        let mut stream = Deadline::new(Trickle::new(), Duration::from_secs(60), Duration::from_secs(5));
+        assert_eq!(stream.write(b"x").unwrap(), 1);
+        assert_eq!(stream.inner.last_write_timeout.get(), Some(Duration::from_secs(5)));
+        stream.inner.stalled = true;
+        let error = stream.write(b"x").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.to_string(), "no answer in time");
     }
 }

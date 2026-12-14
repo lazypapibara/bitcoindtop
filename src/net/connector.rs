@@ -48,6 +48,10 @@ impl fmt::Display for Purpose {
 pub trait Stream: Read + Write {
     /// How long a read may wait before failing; `None` waits forever, which bitcoindtop never asks for.
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+
+    /// How long a write may wait before failing; `None` waits forever, which bitcoindtop never asks
+    /// for.
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
 }
 
 #[expect(clippy::disallowed_types, reason = "the connector is the one module that opens sockets")]
@@ -55,6 +59,11 @@ impl Stream for TcpStream {
     /// Sets the socket's read timeout.
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         TcpStream::set_read_timeout(self, timeout)
+    }
+
+    /// Sets the socket's write timeout.
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_write_timeout(self, timeout)
     }
 }
 
