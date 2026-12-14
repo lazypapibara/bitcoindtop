@@ -4,9 +4,10 @@
 //! - A dot keeps its angle while the peer stays; its distance follows the last ping, fastest
 //!   nearest. A dot that would land on another moves aside along its circle.
 //! - Dots take the connection type's colour, paler for younger connections. A peer gone in the
-//!   last ten minutes is a hollow dot without a line.
+//!   last minute is a hollow dot without a line.
 //! - Lines are orange to the peer of the latest block, cyan to peers that sent new transactions
 //!   since the last reading, faint otherwise, and stop at the centre panel and short of the dot.
+//!   Where lines share a cell, it shows only the strongest one's dots, as a cell has one colour.
 //! - Labels go by importance: the latest block's peer, outbound full relay, block relay, manual,
 //!   inbound, the rest, the oldest connection first. Every connected peer first gets its id beside
 //!   its dot where it fits; then ids grow, by the same order, into the ping and, for outbound
@@ -543,7 +544,7 @@ fn place_dots(grid: &mut Grid, points: &BTreeMap<u64, Point>, at: Geometry) -> V
 }
 
 /// The connected peers' lines in braille dots, from the centre panel's border to just short of the
-/// dot; where lines cross, the stronger colours the cell. Returns each peer's cells, in order.
+/// dot; where lines share a cell, the strongest takes it alone. Returns each peer's cells, in order.
 fn draw_lines(
     grid: &mut Grid,
     dots: &[Dot],
@@ -578,8 +579,11 @@ fn draw_lines(
             let column = usize::try_from(px.rem_euclid(2)).unwrap_or(0);
             let row = usize::try_from(py.rem_euclid(4)).unwrap_or(0);
             let bit = BRAILLE.get(column).and_then(|c| c.get(row)).copied().unwrap_or(0);
+            // A cell has one colour, so a stronger line takes it alone: the weaker lines drawn there
+            // before lose their dots in it rather than take its colour. Lines go weakest first.
+            let weaker = grid.activity.get(i).copied().flatten().is_some_and(|was| was < level);
             if let Some(cell) = grid.bits.get_mut(i) {
-                *cell |= bit;
+                *cell = if weaker { bit } else { *cell | bit };
             }
             if let Some(cell) = grid.activity.get_mut(i) {
                 *cell = Some(cell.map_or(level, |was| was.max(level)));
@@ -899,6 +903,34 @@ mod tests {
     /// Takes the labels out of the kept layout: a draw that keeps it shows none.
     fn forget_labels(app: &App) {
         app.view.star.borrow_mut().as_mut().unwrap().labels.clear();
+    }
+
+    /// Where a cyan line shares a cell with a faint one, the cell shows only the cyan line's dots, so
+    /// its colour doesn't spill onto the faint line; elsewhere the faint line keeps all its dots.
+    #[test]
+    fn shared_cells_show_the_strongest_line() {
+        let at = Geometry { x: 60.0, y: 40.0, half_width: 10.0, near: 15.0, far: 35.0 };
+        let points: BTreeMap<u64, Point> = [(1, 0.100), (2, 0.104)]
+            .into_iter()
+            .map(|(id, angle)| (id, Point { angle, distance: 1.0, kind: Kind::Full, since: 0, gone: None }))
+            .collect();
+        let lines = |drawn: &[u64]| {
+            let mut grid = Grid::new(120, 40);
+            let dots: Vec<Dot> =
+                place_dots(&mut grid, &points, at).into_iter().filter(|dot| drawn.contains(&dot.id)).collect();
+            draw_lines(&mut grid, &dots, at, &|id| if id == 2 { Activity::Tx } else { Activity::Idle });
+            grid
+        };
+        let (faint, cyan, both) = (lines(&[1]), lines(&[2]), lines(&[1, 2]));
+        let shared: Vec<usize> = (0..both.bits.len()).filter(|&i| faint.bits[i] != 0 && cyan.bits[i] != 0).collect();
+        assert!(shared.iter().any(|&i| faint.bits[i] & !cyan.bits[i] != 0), "a faint dot to leave out");
+        for i in 0..both.bits.len() {
+            if cyan.bits[i] == 0 {
+                assert_eq!((both.bits[i], both.activity[i]), (faint.bits[i], faint.activity[i]));
+            } else {
+                assert_eq!((both.bits[i], both.activity[i]), (cyan.bits[i], Some(Activity::Tx)));
+            }
+        }
     }
 
     /// The layout is kept while what it depends on stays the same, and laid out again when any of
