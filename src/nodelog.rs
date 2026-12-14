@@ -168,6 +168,39 @@ pub struct Line<'a> {
     pub message: &'a str,
 }
 
+/// A line of the node's log as kept for the screens, with its time, read once when it is kept
+/// rather than at every frame that looks for lines near an event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    /// When it was written, as [`parse`] reads it.
+    pub time: Option<u64>,
+    /// The line.
+    pub text: Box<str>,
+}
+
+impl LogLine {
+    /// `text`, with its time.
+    pub fn new(text: Box<str>) -> Self {
+        Self { time: parse(&text).time, text }
+    }
+}
+
+impl From<String> for LogLine {
+    /// [`LogLine::new`].
+    fn from(text: String) -> Self {
+        Self::new(text.into())
+    }
+}
+
+impl std::ops::Deref for LogLine {
+    type Target = str;
+
+    /// The line.
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
 /// Splits `line`: an optional time as Core writes it (`2026-11-12T06:25:48Z`, with microseconds
 /// under `-logtimemicros`), then bracketed prefixes (thread, source location, category and level),
 /// then the message.

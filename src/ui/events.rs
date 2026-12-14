@@ -76,6 +76,21 @@ fn all(app: &App) -> Vec<Row<'_>> {
     rows
 }
 
+/// The latest `count` events, latest first, as [`all`] begins: picked out without sorting the
+/// rest, since a panel of a few rows is drawn from up to a thousand events at every frame.
+fn latest(app: &App, count: usize) -> Vec<Row<'_>> {
+    let mut rows: Vec<Row<'_>> = unsorted(app).collect();
+    if count == 0 {
+        return Vec::new();
+    }
+    if rows.len() > count {
+        rows.select_nth_unstable_by_key(count.saturating_sub(1), |row| std::cmp::Reverse(order(row)));
+        rows.truncate(count);
+    }
+    rows.sort_unstable_by_key(|row| std::cmp::Reverse(order(row)));
+    rows
+}
+
 /// The events the Events screen lists, latest first: those of the least severity and the source
 /// chosen, containing the search in any case.
 pub fn rows(app: &App) -> Vec<Row<'_>> {
@@ -392,14 +407,14 @@ fn detail(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, event: Option<&Event
 /// nearest, oldest first, as time and message.
 fn around(app: &App, time: u64) -> Vec<String> {
     let Some(overview) = &app.overview else { return Vec::new() };
+    // By the time each line was kept with; only the lines near enough are parsed again.
     let near: Vec<(u64, String)> = overview
         .log_lines
         .iter()
         .filter_map(|line| {
-            let parsed = crate::nodelog::parse(line);
-            let at = parsed.time?;
-            (at.abs_diff(time) <= AROUND_SECONDS)
-                .then(|| (at, format!("{} {}", time::clock(at), sanitize::for_screen(parsed.message))))
+            let at = line.time.filter(|at| at.abs_diff(time) <= AROUND_SECONDS)?;
+            let message = crate::nodelog::parse(line).message;
+            Some((at, format!("{} {}", time::clock(at), sanitize::for_screen(message))))
         })
         .collect();
     let first = near.iter().position(|(at, _)| *at >= time).unwrap_or(near.len());
@@ -446,13 +461,12 @@ pub(super) fn recent(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
         ctx.symbols,
     );
     let inner = block.inner(area);
-    let listed = all(ctx.app);
-    if listed.is_empty() {
+    if unsorted(ctx.app).next().is_none() {
         put(frame, area, block, vec![Line::styled("No events yet", ctx.styles.faint)]);
         return;
     }
     let width = usize::from(inner.width);
-    let shown = listed.get(..usize::from(inner.height)).unwrap_or(&listed);
+    let shown = latest(ctx.app, usize::from(inner.height));
     let dated = dated(shown.iter().map(|row| row.event), ctx.now);
     let lines: Vec<Line<'static>> = shown
         .iter()
@@ -557,6 +571,45 @@ mod tests {
         assert_eq!(texts(&app), ["Disk space is too low!"]);
         app.events_view = EventsView { search: "DOWNLOAD".into(), ..EventsView::default() };
         assert_eq!(texts(&app), ["Initial download finished at block 5"]);
+    }
+
+    /// The latest events picked without sorting them all are the start of the whole sorted list,
+    /// for any count, with many events at the same time and the UI's among them.
+    #[test]
+    fn latest_is_the_start_of_all() {
+        let kinds = (0..1000).map(|height| Kind::Synced { height }).collect();
+        let mut app = app_with(kinds);
+        for i in 0..40 {
+            app.events.push(1_800_000_000 + 60 * (i % 5), Kind::Price { reachable: i % 2 == 0, shown_from: None });
+        }
+        let keys = |rows: &[Row<'_>]| rows.iter().map(|r| (r.event.time, r.key)).collect::<Vec<_>>();
+        let every = all(&app);
+        for count in [0, 1, 3, 10, 999, 1000, 1040, 2000] {
+            let expected = every.get(..count).unwrap_or(&every);
+            assert_eq!(keys(&latest(&app, count)), keys(expected), "{count}");
+        }
+        assert!(latest(&App::default(), 5).is_empty());
+    }
+
+    /// The log lines near an event come from the time each line was kept with: the nearest
+    /// within a minute, oldest first, lines without a time left out.
+    #[test]
+    fn log_lines_around() {
+        let mut app = app_with(Vec::new());
+        let stamp = |at: u64| format!("{}T{}Z", time::date(at), time::clock(at));
+        let start = 1_800_000_000;
+        if let Some(overview) = app.overview.as_mut() {
+            let lines = std::sync::Arc::make_mut(&mut overview.log_lines);
+            lines.push_back("no time here".to_owned().into());
+            for i in 0..20_u64 {
+                lines.push_back(format!("{} [net] line {i}", stamp(start + 10 * i)).into());
+            }
+        }
+        let near = around(&app, start + 100);
+        assert_eq!(near.len(), AROUND_LINES);
+        assert_eq!(near.first().map(String::as_str), Some(format!("{} line 7", time::clock(start + 70)).as_str()));
+        assert_eq!(near.last().map(String::as_str), Some(format!("{} line 12", time::clock(start + 120)).as_str()));
+        assert!(around(&app, start + 1000).is_empty());
     }
 
     /// The banner shows the latest error of the last quarter of an hour, and nothing after.

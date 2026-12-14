@@ -164,7 +164,7 @@ pub struct Overview {
     pub node_log: NodeLog,
     /// The last lines of the node's log, oldest first, at most [`NODE_LOG_LINES_KEPT`], each cut at
     /// [`NODE_LOG_LINE_KEPT_BYTES`]; addresses masked under `--hide-addresses`. Shared.
-    pub log_lines: Arc<VecDeque<Box<str>>>,
+    pub log_lines: Arc<VecDeque<crate::nodelog::LogLine>>,
     /// Traffic totals and rates.
     pub traffic: Option<Traffic>,
     /// The mempool's fee-rate diagram, best chunks first. Shared.
@@ -783,7 +783,7 @@ impl<R: Rpc> Collector<R> {
                 if kept.len() >= NODE_LOG_LINES_KEPT {
                     kept.pop_front();
                 }
-                kept.push_back(events::bounded_to(&shown, NODE_LOG_LINE_KEPT_BYTES));
+                kept.push_back(crate::nodelog::LogLine::new(events::bounded_to(&shown, NODE_LOG_LINE_KEPT_BYTES)));
             }
             let parsed = crate::nodelog::parse(line);
             if let Some((severity, text)) = crate::nodelog::classify(&parsed) {
