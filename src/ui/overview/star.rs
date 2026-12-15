@@ -455,7 +455,7 @@ fn lay_out(overview: &crate::collector::Overview, key: LayoutKey) -> Layout {
     }
     let star = overview.peer_list.star();
     let block_peer = star.block_peer();
-    let dots = place_dots(&mut grid, star.points(), geometry, &sums);
+    let dots = place_dots(&mut grid, star.points(), geometry, &sums, kept_legend);
     let activity = |id: u64| {
         if block_peer == Some(id) {
             Activity::Block
@@ -625,8 +625,15 @@ fn centre_lines(ctx: &Ctx<'_>) -> Vec<(String, Style)> {
 
 /// The dots, in id order: each at the angle before which its share of the area `sums` lies, and
 /// its share of the way to the edge there, moved aside along its circle while the cell or one
-/// beside it is taken. Dots that fall outside are left out.
-fn place_dots(grid: &mut Grid, points: &BTreeMap<u64, Point>, at: Geometry, sums: &[f64]) -> Vec<Dot> {
+/// beside it is taken. Dots that fall outside, or in the cells `keep_clear`, are left out: a star
+/// too crowded for a dot to find a free cell would otherwise put it there anyway.
+fn place_dots(
+    grid: &mut Grid,
+    points: &BTreeMap<u64, Point>,
+    at: Geometry,
+    sums: &[f64],
+    keep_clear: Option<Cells>,
+) -> Vec<Dot> {
     let mut dots = Vec::new();
     for (&id, point) in points {
         let start = angle_at(sums, point.around);
@@ -646,7 +653,10 @@ fn place_dots(grid: &mut Grid, points: &BTreeMap<u64, Point>, at: Geometry, sums
                 radius += 1.0;
             }
         };
-        if !grid.inside(x, y) {
+        let kept = keep_clear.is_some_and(|(left, top, width, height)| {
+            (left..left + width).contains(&x) && (top..top + height).contains(&y)
+        });
+        if !grid.inside(x, y) || kept {
             continue;
         }
         grid.block(x, y, 1, 1);
@@ -1037,8 +1047,10 @@ mod tests {
             .collect();
         let lines = |drawn: &[u64]| {
             let mut grid = Grid::new(120, 40);
-            let dots: Vec<Dot> =
-                place_dots(&mut grid, &points, at, &sums).into_iter().filter(|dot| drawn.contains(&dot.id)).collect();
+            let dots: Vec<Dot> = place_dots(&mut grid, &points, at, &sums, None)
+                .into_iter()
+                .filter(|dot| drawn.contains(&dot.id))
+                .collect();
             draw_lines(&mut grid, &dots, at, &|id| if id == 2 { Activity::Tx } else { Activity::Idle });
             grid
         };
@@ -1119,6 +1131,42 @@ mod tests {
                 assert!(!layout.grid.has_line(i, j), "a line at ({i}, {j})");
             }
         }
+    }
+
+    /// A star too crowded for every dot to find a free cell still leaves the kept legend corner
+    /// alone: a dot that would land in it is left out.
+    #[test]
+    fn crowded_dots_keep_out_of_the_legend() {
+        let mut grid = Grid::new(88, 39);
+        let (bx, by, centre_width) = (36, 17, 17);
+        grid.block(bx, by, centre_width, CENTRE_HEIGHT);
+        let centre = Geometry {
+            x: f64::from(bx) + f64::from(centre_width) / 2.0,
+            y: (f64::from(by) + f64::from(CENTRE_HEIGHT) / 2.0) * 2.0,
+            half_width: f64::from(centre_width) / 2.0,
+            near: 11.5,
+            reach_x: 0.0,
+            reach_y: 0.0,
+            legend: None,
+        };
+        let (at, sums, corner) = outline(88, 39, centre);
+        let (x, y, width, height) = corner.unwrap();
+        grid.block(x, y, width, height);
+        let points: BTreeMap<u64, Point> = (0..1000_u32)
+            .map(|i| {
+                let around = (f64::from(i) * 0.618_034).rem_euclid(1.0);
+                let distance = ((f64::from(i % 97) + 0.5) / 97.0).sqrt();
+                (u64::from(i), Point { around, distance, kind: Kind::Inbound, since: 0, gone: None })
+            })
+            .collect();
+        let dots = place_dots(&mut grid, &points, at, &sums, corner);
+        assert!(dots.len() > 300);
+        let inside: Vec<(i32, i32)> = dots
+            .iter()
+            .map(|dot| (dot.x, dot.y))
+            .filter(|&(i, j)| i >= x && i < x + width && j >= y && j < y + height)
+            .collect();
+        assert!(inside.is_empty(), "dots in the legend: {inside:?}");
     }
 
     /// The layout is kept while what it depends on stays the same, and laid out again when any of
