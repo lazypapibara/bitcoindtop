@@ -1,8 +1,11 @@
 //! The overview's star of peers: the node in a small panel at the centre, each peer a dot around
 //! it with a line to it, as many labels as fit, and a legend in a free corner.
 //!
-//! - A dot keeps its angle while the peer stays; its distance follows the last ping, fastest
-//!   nearest. A dot that would land on another moves aside along its circle.
+//! - The star fills its area rather than a circle: at each angle a dot may go as far as the
+//!   area's edge, keeping room at the sides for labels. A dot keeps its place round the star while
+//!   the peer stays; the place is a share of the area, so the corners, which have more room, take
+//!   more dots. Its distance follows the last ping, fastest nearest. A dot that would land on
+//!   another moves aside along its circle.
 //! - Dots take the connection type's colour, paler for younger connections. A peer gone in the
 //!   last minute is a hollow dot without a line.
 //! - Lines are orange to the peer of the latest block, cyan to peers that sent new transactions
@@ -15,8 +18,10 @@
 //!   keep their id where room is left. A label may cover other peers' lines, never a dot, the
 //!   centre, the legend, another label or its own line, and keeps two blank cells from another
 //!   label on its row.
-//! - The legend takes the first corner with no dot and no line in it: bottom left, bottom right,
-//!   top left, top right; with none free it is left out.
+//! - The legend has the bottom left corner kept for it when it takes little of the area: the star's
+//!   edge then goes round it, so no dot or line reaches it. Otherwise it takes the first corner with
+//!   no dot and no line in it: bottom left, bottom right, top left, top right; with none free it is
+//!   left out.
 //!
 //! Positions are worked out in units where a cell is one wide and two tall, so circles stay round.
 
@@ -50,6 +55,10 @@ const BRAILLE: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80
 const LINE_SAMPLE: u8 = 0x02 | 0x10 | 0x04 | 0x20;
 /// How many times a dot moves aside before it takes its place anyway.
 const NUDGES: u32 = 40;
+/// How many even angles the star's area is measured at, to turn a share of it into an angle.
+const SHARES: u32 = 2048;
+/// The largest share of the star's area the legend may take to have its corner kept.
+const LEGEND_COST: f64 = 0.1;
 
 /// What a line says about its peer, in the order they cover each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -209,7 +218,8 @@ struct Placed {
     right: Option<bool>,
 }
 
-/// Where the centre and the circles are, in units where a cell is one wide and two tall.
+/// Where the centre is and how far the star reaches, in units where a cell is one wide and two
+/// tall.
 #[derive(Clone, Copy, Debug)]
 struct Geometry {
     /// The centre's column.
@@ -220,9 +230,105 @@ struct Geometry {
     half_width: f64,
     /// The radius of the nearest circle.
     near: f64,
-    /// The radius of the farthest.
-    far: f64,
+    /// How far the star reaches left and right of the centre.
+    reach_x: f64,
+    /// How far it reaches above and below.
+    reach_y: f64,
+    /// The legend's box with a cell around it, as left, right, top and bottom, when the star's
+    /// edge goes round it.
+    legend: Option<[f64; 4]>,
 }
+
+/// How far from the centre a dot may go at `angle`, in radians clockwise from the top: to the
+/// star's edge, or short of the legend where the edge goes round it, and past the nearest circle.
+fn reach(at: Geometry, angle: f64) -> f64 {
+    let (dx, dy) = (angle.sin(), -angle.cos());
+    let edge = |half: f64, d: f64| if d.abs() < 1e-9 { f64::INFINITY } else { half / d.abs() };
+    let mut reach = edge(at.reach_x, dx).min(edge(at.reach_y, dy));
+    if let Some(legend) = at.legend {
+        reach = reach.min(enters(at, legend, dx, dy) - 1.5);
+    }
+    reach.max(at.near + 1.0)
+}
+
+/// How far from the centre the ray going (`dx`, `dy`) enters the box `[left, right, top, bottom]`;
+/// infinite when it misses.
+fn enters(at: Geometry, [left, right, top, bottom]: [f64; 4], dx: f64, dy: f64) -> f64 {
+    let (mut from, mut to) = (0.0_f64, f64::INFINITY);
+    for (start, d, low, high) in [(at.x, dx, left, right), (at.y, dy, top, bottom)] {
+        if d.abs() < 1e-9 {
+            if start < low || start > high {
+                return f64::INFINITY;
+            }
+            continue;
+        }
+        let (a, b) = ((low - start) / d, (high - start) / d);
+        from = from.max(a.min(b));
+        to = to.min(a.max(b));
+    }
+    if from <= to { from } else { f64::INFINITY }
+}
+
+/// The star's area between the nearest circle and its edge, added up going round from the top:
+/// entry `i` is the area before the `i`th of [`SHARES`] even angles, the last entry all of it.
+fn area(at: Geometry) -> Vec<f64> {
+    let mut sum = 0.0;
+    let mut sums = vec![sum];
+    for i in 0..SHARES {
+        let angle = (f64::from(i) + 0.5) / f64::from(SHARES) * std::f64::consts::TAU;
+        let reach = reach(at, angle);
+        sum += (reach * reach - at.near * at.near).max(1e-6);
+        sums.push(sum);
+    }
+    sums
+}
+
+/// The angle, in radians clockwise from the top, before which `share` of the area `sums` lies.
+fn angle_at(sums: &[f64], share: f64) -> f64 {
+    let total = sums.last().copied().unwrap_or(0.0);
+    let target = share.rem_euclid(1.0) * total;
+    let after = sums.partition_point(|&sum| sum <= target).clamp(1, sums.len().saturating_sub(1).max(1));
+    let before = after.saturating_sub(1);
+    let (low, high) = (sums.get(before).copied().unwrap_or(0.0), sums.get(after).copied().unwrap_or(total));
+    let part = if high > low { (target - low) / (high - low) } else { 0.0 };
+    let step = f64::from(u32::try_from(before).unwrap_or(SHARES));
+    (step + part) / f64::from(SHARES) * std::f64::consts::TAU
+}
+
+/// The star's edge for an area `width` × `height` with the centre and nearest circle of `at`:
+/// the edge, its area going round, and the legend's corner if kept for it, as column, row, width
+/// and height.
+fn outline(width: u16, height: u16, at: Geometry) -> (Geometry, Vec<f64>, Option<Cells>) {
+    let near = at.near;
+    let open = Geometry {
+        reach_x: (f64::from(width) / 2.0 - 13.0).max(near + 2.0),
+        reach_y: (f64::from(height) - 2.2).max(near + 2.0),
+        legend: None,
+        ..at
+    };
+    let (legend_width, legend_height) = legend_size();
+    let (x, y) = (0, i32::from(height) - legend_height);
+    let kept = Geometry {
+        legend: Some([
+            f64::from(x) - 1.0,
+            f64::from(x + legend_width) + 1.0,
+            f64::from(y - 1) * 2.0,
+            f64::from(y + legend_height) * 2.0 + 2.0,
+        ]),
+        ..open
+    };
+    let (open_area, kept_area) = (area(open), area(kept));
+    let share = |sums: &[f64]| sums.last().copied().unwrap_or(0.0);
+    let cost = 1.0 - share(&kept_area) / share(&open_area);
+    if y >= 0 && legend_width <= i32::from(width) && cost <= LEGEND_COST {
+        (kept, kept_area, Some((x, y, legend_width, legend_height)))
+    } else {
+        (open, open_area, None)
+    }
+}
+
+/// A rectangle of cells: column, row, width and height.
+type Cells = (i32, i32, i32, i32);
 
 /// `value` rounded down to a whole cell.
 fn floor(value: f64) -> i32 {
@@ -334,17 +440,22 @@ fn lay_out(overview: &crate::collector::Overview, key: LayoutKey) -> Layout {
     let by = floor(cy - f64::from(CENTRE_HEIGHT) / 2.0 + 0.5);
     grid.block(bx, by, centre_width, CENTRE_HEIGHT);
     let near = (f64::from(centre_width) / 2.0).max(f64::from(CENTRE_HEIGHT)) + 3.0;
-    let far = (f64::from(height) - 2.2).min(f64::from(width) / 2.0 - 13.0).max(near + 2.0);
-    let geometry = Geometry {
+    let centre = Geometry {
         x: f64::from(bx) + f64::from(centre_width) / 2.0,
         y: (f64::from(by) + f64::from(CENTRE_HEIGHT) / 2.0) * 2.0,
         half_width: f64::from(centre_width) / 2.0,
         near,
-        far,
+        reach_x: near,
+        reach_y: near,
+        legend: None,
     };
+    let (geometry, sums, kept_legend) = outline(width, height, centre);
+    if let Some((x, y, width, height)) = kept_legend {
+        grid.block(x, y, width, height);
+    }
     let star = overview.peer_list.star();
     let block_peer = star.block_peer();
-    let dots = place_dots(&mut grid, star.points(), geometry);
+    let dots = place_dots(&mut grid, star.points(), geometry, &sums);
     let activity = |id: u64| {
         if block_peer == Some(id) {
             Activity::Block
@@ -355,10 +466,13 @@ fn lay_out(overview: &crate::collector::Overview, key: LayoutKey) -> Layout {
         }
     };
     let own_lines = draw_lines(&mut grid, &dots, geometry, &activity);
-    let legend = legend_place(&grid);
-    if let Some((x, y, width, height)) = legend {
-        grid.block(x, y, width, height);
-    }
+    let legend = kept_legend.or_else(|| {
+        let free = legend_place(&grid);
+        if let Some((x, y, width, height)) = free {
+            grid.block(x, y, width, height);
+        }
+        free
+    });
     let info: HashMap<u64, &PeerInfo> = overview.peer_list.peers().iter().map(|p| (p.id, p)).collect();
     let labels = place_labels(&mut grid, &dots, &own_lines, &info, key.tip, block_peer);
     Layout { key, centre: (bx, by), grid, dots, legend, labels, block_peer }
@@ -509,13 +623,14 @@ fn centre_lines(ctx: &Ctx<'_>) -> Vec<(String, Style)> {
     vec![(height, ctx.styles.strong), (age, ctx.styles.faint), (connections, ctx.styles.faint)]
 }
 
-/// The dots, in id order: each at its angle and distance, moved aside along its circle while the
-/// cell or one beside it is taken. Dots that fall outside are left out.
-fn place_dots(grid: &mut Grid, points: &BTreeMap<u64, Point>, at: Geometry) -> Vec<Dot> {
+/// The dots, in id order: each at the angle before which its share of the area `sums` lies, and
+/// its share of the way to the edge there, moved aside along its circle while the cell or one
+/// beside it is taken. Dots that fall outside are left out.
+fn place_dots(grid: &mut Grid, points: &BTreeMap<u64, Point>, at: Geometry, sums: &[f64]) -> Vec<Dot> {
     let mut dots = Vec::new();
     for (&id, point) in points {
-        let start = point.angle * std::f64::consts::TAU;
-        let (mut angle, mut radius) = (start, at.near + (at.far - at.near) * point.distance);
+        let start = angle_at(sums, point.around);
+        let (mut angle, mut radius) = (start, at.near + (reach(at, start) - at.near) * point.distance);
         let mut tries = 0;
         let (x, y) = loop {
             let x = floor(at.x + radius * angle.sin());
@@ -633,11 +748,15 @@ fn legend_columns() -> [i32; 3] {
     [2 + 9, 2 + 7, 2 + 6]
 }
 
+/// The legend's width and height: its columns two apart, in a border with a cell of space inside.
+fn legend_size() -> (i32, i32) {
+    (legend_columns().iter().sum::<i32>() + 2 * 2 + 4, 3 + 2)
+}
+
 /// Where the legend goes, as column, row, width and height: the first corner with no dot, no
 /// line and nothing else in it.
 fn legend_place(grid: &Grid) -> Option<(i32, i32, i32, i32)> {
-    let width = legend_columns().iter().sum::<i32>() + 2 * 2 + 4;
-    let height = 3 + 2;
+    let (width, height) = legend_size();
     let (right, bottom) = (grid.width - width, grid.height - height);
     [(0, bottom), (right, bottom), (0, 0), (right, 0)].into_iter().find_map(|(x, y)| {
         let free = x >= 0
@@ -909,15 +1028,17 @@ mod tests {
     /// its colour doesn't spill onto the faint line; elsewhere the faint line keeps all its dots.
     #[test]
     fn shared_cells_show_the_strongest_line() {
-        let at = Geometry { x: 60.0, y: 40.0, half_width: 10.0, near: 15.0, far: 35.0 };
+        let at =
+            Geometry { x: 60.0, y: 40.0, half_width: 10.0, near: 15.0, reach_x: 35.0, reach_y: 35.0, legend: None };
+        let sums = area(at);
         let points: BTreeMap<u64, Point> = [(1, 0.100), (2, 0.104)]
             .into_iter()
-            .map(|(id, angle)| (id, Point { angle, distance: 1.0, kind: Kind::Full, since: 0, gone: None }))
+            .map(|(id, around)| (id, Point { around, distance: 1.0, kind: Kind::Full, since: 0, gone: None }))
             .collect();
         let lines = |drawn: &[u64]| {
             let mut grid = Grid::new(120, 40);
             let dots: Vec<Dot> =
-                place_dots(&mut grid, &points, at).into_iter().filter(|dot| drawn.contains(&dot.id)).collect();
+                place_dots(&mut grid, &points, at, &sums).into_iter().filter(|dot| drawn.contains(&dot.id)).collect();
             draw_lines(&mut grid, &dots, at, &|id| if id == 2 { Activity::Tx } else { Activity::Idle });
             grid
         };
@@ -929,6 +1050,73 @@ mod tests {
                 assert_eq!((both.bits[i], both.activity[i]), (faint.bits[i], faint.activity[i]));
             } else {
                 assert_eq!((both.bits[i], both.activity[i]), (cyan.bits[i], Some(Activity::Tx)));
+            }
+        }
+    }
+
+    /// A geometry with the centre at (60, 40) and the nearest circle at 10.
+    fn centred(reach_x: f64, reach_y: f64, legend: Option<[f64; 4]>) -> Geometry {
+        Geometry { x: 60.0, y: 40.0, half_width: 8.0, near: 10.0, reach_x, reach_y, legend }
+    }
+
+    /// A dot may go as far as the edge: across and up to the sides, to the corner on the diagonal;
+    /// toward a legend the edge goes round, short of its box.
+    #[test]
+    fn reach_runs_to_the_edge() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let at = centred(40.0, 30.0, None);
+        assert!((reach(at, 0.0) - 30.0).abs() < 1e-9);
+        assert!((reach(at, FRAC_PI_2) - 40.0).abs() < 1e-9);
+        let corner = 40.0_f64.atan2(30.0);
+        assert!((reach(at, PI - corner) - 50.0).abs() < 1e-9);
+        // A box down and to the left: the ray at the bottom left corner stops short of it, and
+        // the others keep the edge.
+        let legend = Some([0.0, 40.0, 60.0, 80.0]);
+        let kept = centred(40.0, 30.0, legend);
+        let toward = PI + corner;
+        let stop = reach(kept, toward);
+        assert!(stop < reach(at, toward));
+        let (x, y) = (60.0 + stop * toward.sin(), 40.0 - stop * toward.cos());
+        assert!(x > 40.0 || y < 60.0, "stopped at ({x}, {y}), inside the box");
+        assert!((reach(kept, 0.0) - 30.0).abs() < 1e-9);
+        assert!((reach(kept, FRAC_PI_2) - 40.0).abs() < 1e-9);
+    }
+
+    /// Shares of the area turn into angles that grow with them, and the corners, with more room,
+    /// take more of the area than their angle: on a square, the first sixteenth of the area ends
+    /// past the first sixteenth of a turn, and the first eighth at the diagonal.
+    #[test]
+    fn shares_follow_the_area() {
+        use std::f64::consts::{FRAC_PI_4, FRAC_PI_8};
+        let sums = area(centred(30.0, 30.0, None));
+        assert!(angle_at(&sums, 0.0).abs() < 1e-9);
+        assert!((angle_at(&sums, 0.125) - FRAC_PI_4).abs() < 1e-3);
+        assert!(angle_at(&sums, 0.0625) > FRAC_PI_8 + 0.05);
+        let angles: Vec<f64> = (0..=100).map(|i| angle_at(&sums, f64::from(i) / 100.0)).collect();
+        assert!(angles.windows(2).take(99).all(|pair| pair.first() < pair.get(1)));
+        assert!((angle_at(&sums, 1.25) - angle_at(&sums, 0.25)).abs() < 1e-9);
+    }
+
+    /// The legend has its corner kept where it takes little of the star's area, and the star's
+    /// edge goes round it, so no dot or line reaches it; in a small star it is not kept.
+    #[test]
+    fn legend_corner_kept_when_cheap() {
+        let centre = centred(0.0, 0.0, None);
+        assert!(outline(64, 22, Geometry { x: 32.0, y: 22.0, ..centre }).2.is_none());
+        let (at, _, corner) = outline(88, 39, Geometry { x: 44.0, y: 39.0, ..centre });
+        assert_eq!(corner, Some((0, 34, 36, 5)));
+        assert!(at.legend.is_some());
+
+        let app = app();
+        let _ = star(&app, 88, 39, Symbols::Braille);
+        let layout = app.view.star.borrow();
+        let layout = layout.as_ref().unwrap();
+        let (x, y, width, height) = layout.legend.unwrap();
+        assert_eq!((x, y, width, height), (0, 34, 36, 5));
+        assert!(layout.dots.iter().all(|dot| dot.x >= x + width || dot.y < y));
+        for j in y..y + height {
+            for i in x..x + width {
+                assert!(!layout.grid.has_line(i, j), "a line at ({i}, {j})");
             }
         }
     }

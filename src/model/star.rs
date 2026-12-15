@@ -1,11 +1,14 @@
-//! Where each peer sits on the overview's star, apart from the window's size: an angle and a
-//! distance from the centre, both from 0 to 1 of a turn and of the radius.
+//! Where each peer sits on the overview's star, apart from the window's size: how far round and
+//! how far out, both from 0 to 1. Round is a share of the star's area going clockwise from the
+//! top, which the view turns into an angle for the star's shape; out is a share of the way from
+//! the centre to the star's edge.
 //!
-//! - **Angle**: a peer seen for the first time takes the middle of the widest gap between the angles
-//!   already taken, disconnected peers' included, and keeps it while it stays. Peers found together
-//!   take theirs in id order. So a dot never moves round the circle, and new ones spread out.
+//! - **Round**: a peer seen for the first time takes the middle of the widest gap between the
+//!   places already taken, disconnected peers' included, and keeps it while it stays. Peers found
+//!   together take theirs in id order. So a dot never moves round the star, and new ones spread
+//!   out where there is most room.
 //! - **Distance**: the connected peers ranked by their last ping, fastest nearest, those not pinged
-//!   yet last; the square root of the rank spreads them evenly over the disc's area.
+//!   yet last; the square root of the rank spreads them evenly over the star's area.
 //! - **Disconnected peers** keep their place for a minute from the last reading that found them
 //!   connected, as a hollow dot; only the latest [`MOST_GONE`] do, so a node that churns through
 //!   peers can't fill the star. Peers aren't read while other screens are open, so those that left
@@ -62,9 +65,9 @@ impl Kind {
 /// A peer on the star.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
-    /// The angle, from 0 to 1 of a turn, clockwise from the top.
-    pub angle: f64,
-    /// The distance from the centre, from 0 to 1 of the radius.
+    /// How far round the star, from 0 to 1, clockwise from the top: a share of its area.
+    pub around: f64,
+    /// The distance from the centre, from 0 to 1 of the way to the star's edge.
     pub distance: f64,
     /// The connection type.
     pub kind: Kind,
@@ -158,10 +161,10 @@ impl Star {
         let mut arrived: Vec<&PeerInfo> = current.iter().filter(|p| !self.points.contains_key(&p.id)).collect();
         arrived.sort_by_key(|p| p.id);
         if !arrived.is_empty() {
-            let mut gaps = Gaps::new(self.points.values().map(|p| p.angle));
+            let mut gaps = Gaps::new(self.points.values().map(|p| p.around));
             for peer in arrived {
                 let point = Point {
-                    angle: gaps.take(),
+                    around: gaps.take(),
                     distance: 1.0,
                     kind: Kind::of(&peer.connection_type),
                     since: peer.conntime,
@@ -208,10 +211,10 @@ impl Star {
     }
 }
 
-/// A gap between two taken angles, in turns: from `start` for `length`.
+/// A gap between two places taken round the star: from `start` for `length`.
 #[derive(Clone, Copy, Debug)]
 struct Gap {
-    /// Where it starts; the gap round past the last angle starts at it, and may end past 1.
+    /// Where it starts; the gap round past the last place starts at it, and may end past 1.
     start: f64,
     /// How long it is.
     length: f64,
@@ -238,27 +241,27 @@ impl PartialEq for Gap {
 
 impl Eq for Gap {}
 
-/// The gaps between taken angles, widest first, for giving new peers theirs one after another.
+/// The gaps between taken places, widest first, for giving new peers theirs one after another.
 struct Gaps {
-    /// The gaps; empty while no angle is taken.
+    /// The gaps; empty while no place is taken.
     heap: BinaryHeap<Gap>,
 }
 
 impl Gaps {
-    /// The gaps between the `taken` angles, each to the next and the last round to the first.
+    /// The gaps between the `taken` places, each to the next and the last round to the first.
     fn new(taken: impl Iterator<Item = f64>) -> Self {
-        let mut angles: Vec<f64> = taken.collect();
-        angles.sort_by(f64::total_cmp);
-        let first = angles.first().copied().unwrap_or(0.0);
-        let heap = angles
+        let mut places: Vec<f64> = taken.collect();
+        places.sort_by(f64::total_cmp);
+        let first = places.first().copied().unwrap_or(0.0);
+        let heap = places
             .iter()
             .enumerate()
-            .map(|(i, &a)| Gap { start: a, length: angles.get(i + 1).copied().unwrap_or(first + 1.0) - a })
+            .map(|(i, &a)| Gap { start: a, length: places.get(i + 1).copied().unwrap_or(first + 1.0) - a })
             .collect();
         Self { heap }
     }
 
-    /// Takes the middle of the widest gap, which leaves its two halves; 0 when no angle is taken.
+    /// Takes the middle of the widest gap, which leaves its two halves; 0 when no place is taken.
     fn take(&mut self) -> f64 {
         let Some(gap) = self.heap.pop() else {
             self.heap.push(Gap { start: 0.0, length: 1.0 });
@@ -295,20 +298,20 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
-    /// The first reading spreads the peers evenly round the circle, in id order.
+    /// The first reading spreads the peers evenly round the star, in id order.
     #[test]
-    fn angles_spread() {
+    fn places_spread() {
         let mut star = Star::default();
         let peers: Vec<_> = (1..=4).map(|id| peer(id, "outbound-full-relay", Some(0.1), 0, 0)).collect();
         star.update(&[], &peers, 5000);
-        let angles: Vec<f64> = star.points().values().map(|p| p.angle).collect();
-        assert_eq!(angles, vec![0.0, 0.5, 0.25, 0.75]);
+        let places: Vec<f64> = star.points().values().map(|p| p.around).collect();
+        assert_eq!(places, vec![0.0, 0.5, 0.25, 0.75]);
         // A newcomer takes the middle of the widest gap, and the others keep theirs.
         let mut more = peers.clone();
         more.push(peer(9, "inbound", None, 0, 0));
         star.update(&peers, &more, 5002);
-        assert_eq!(star.points()[&9].angle, 0.125);
-        assert_eq!(star.points()[&2].angle, 0.5);
+        assert_eq!(star.points()[&9].around, 0.125);
+        assert_eq!(star.points()[&2].around, 0.5);
     }
 
     /// Every reading of every star has its own generation, even one that changes nothing; a star
@@ -342,7 +345,7 @@ mod tests {
         assert_eq!(distance(3), (0.5_f64 / 4.0).sqrt());
     }
 
-    /// Disconnected peers stay a minute from when they were last seen, keeping their angle; a
+    /// Disconnected peers stay a minute from when they were last seen, keeping their place; a
     /// newcomer avoids them.
     #[test]
     fn gone_peers() {
@@ -355,7 +358,7 @@ mod tests {
         let mut again = one.clone();
         again.push(peer(3, "feeler", None, 0, 0));
         star.update(&one, &again, 5006);
-        assert_eq!(star.points()[&3].angle, 0.25);
+        assert_eq!(star.points()[&3].around, 0.25);
         assert_eq!(star.points()[&3].kind, Kind::Other);
         star.update(&again, &again, 5060);
         assert!(star.points().contains_key(&2));
@@ -405,7 +408,7 @@ mod tests {
         let after = vec![peer(0, "outbound-full-relay", None, 0, 0)];
         star.update(&before, &after, 5100);
         assert_eq!(star.points().keys().copied().collect::<Vec<_>>(), vec![0]);
-        assert_eq!(star.points()[&0].angle, 0.0);
+        assert_eq!(star.points()[&0].around, 0.0);
     }
 
     /// A new peer below the highest id, with a higher one still connected: two connections that
@@ -419,11 +422,11 @@ mod tests {
         star.update(&[], &first, 5000);
         let second = vec![peer(40, "inbound", None, 0, 7), peer(43, "inbound", None, 0, 0)];
         star.update(&first, &second, 5004);
-        let angles: Vec<f64> = [40, 41, 43].iter().map(|id| star.points()[id].angle).collect();
+        let places: Vec<f64> = [40, 41, 43].iter().map(|id| star.points()[id].around).collect();
         let mut third = second.clone();
         third.push(peer(42, "outbound-full-relay", None, 0, 0));
         star.update(&second, &third, 5008);
-        assert_eq!([40, 41, 43].map(|id| star.points()[&id].angle).to_vec(), angles);
+        assert_eq!([40, 41, 43].map(|id| star.points()[&id].around).to_vec(), places);
         assert_eq!(star.points()[&41].gone, Some(5000));
         assert!(star.points().contains_key(&42));
         assert_eq!(star.block_peer(), Some(40));
@@ -437,10 +440,10 @@ mod tests {
         let first =
             vec![peer(40, "inbound", None, 0, 7), peer(41, "inbound", None, 0, 0), peer(43, "inbound", None, 0, 0)];
         star.update(&[], &first, 5000);
-        let angles: Vec<f64> = [40, 41, 43].iter().map(|id| star.points()[id].angle).collect();
+        let places: Vec<f64> = [40, 41, 43].iter().map(|id| star.points()[id].around).collect();
         let second = vec![peer(40, "inbound", None, 0, 0), peer(42, "outbound-full-relay", None, 0, 0)];
         star.update(&first, &second, 5004);
-        assert_eq!([40, 41, 43].map(|id| star.points()[&id].angle).to_vec(), angles);
+        assert_eq!([40, 41, 43].map(|id| star.points()[&id].around).to_vec(), places);
         assert_eq!((star.points()[&41].gone, star.points()[&43].gone), (Some(5000), Some(5000)));
         assert_eq!(star.block_peer(), Some(40));
     }
@@ -474,7 +477,7 @@ mod tests {
         star.update(&two, &one, 5004);
         star.update(&one, &two, 5008);
         assert_eq!(star.points()[&2].gone, None);
-        assert_eq!(star.points()[&2].angle, 0.5);
+        assert_eq!(star.points()[&2].around, 0.5);
     }
 
     /// A node that answers every reading with new peers can't grow the star past the connected

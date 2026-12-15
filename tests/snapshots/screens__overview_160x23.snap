@@ -2,26 +2,26 @@
 source: tests/screens.rs
 expression: "render(&app, width, height)"
 ---
-╭─┐System┌─────────────────────╮                                        30.2 ip4 v1             ╭─┐Recent events┌───────────────────────────────────┐6 Events┌─╮
-│ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  │                                        out 500ms               │ 11:04 · Peer 468 disconnected: feeler, onion, v2             │
-│ Freq 1.8 GHz · 4 cores       │                      in 350ms  #468○  ●#9                      │ 11:04 · Peer 468 connected: feeler, onion, v2                │
-│ RAM  ■■■■■■■ 3.0/8.0G        │                      #16●            ⡸⠁     30.2 ip4 v1        │ 11:03 · Peer 462 disconnected: inbound, ipv6, v2             │
-│ Swap ■■■■■■■ 0.0/2.0G        │                 #8●⡀    ⠈⢣     ●#1  ⢠⠃      out 300ms          │ 11:03 · Peer 466 connected: outbound full relay, ipv4, v2    │
-│ Load 0.84  Temp 52°C         │                    ⠈⢢⡀   ⠈⢆     out 100ms ⢀●#5                 │ 11:02 · Peer 464 disconnected: feeler, onion, v2             │
-│ Disk 412 GB free             │                      ⠑⢆⡀  ⠘⣄    30.2 ip4 v1  ⣀●#466            │ 11:02 · Peer 464 connected: feeler, onion, v2                │
-╰──────────────────────────────╯             in 300ms   ⠑⢆  ⠘⡄  ⢸  ⡸   ⢀⠔⠁ ⣠⠔⠋  out 350ms       │ 11:01 · Peer 462 connected: inbound, ipv6, v2                │
-╭─┐Bitcoin Core┌───────────────╮             #15●⢠⣀       ⠱⠄ ⠑⠄ ⠸ ⠰⠃  ⠔⠁⣀⠔⠊     29.1 ip4 v2     │ 11:00 · Peer 460 disconnected: feeler, onion, v2             │
-│                              │                   ⠉⠑⠒⠤⣄⡀╭─────────────╮ ⣀⡄●#10                 │                                                              │
-│                              │                        ⠈│   900,018   │⠉                       │                                                              │
+╭─┐System┌─────────────────────╮            out 450ms                      out 500ms            ╭─┐Recent events┌───────────────────────────────────┐6 Events┌─╮
+│ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  │            #8●⡀        in 350ms     ○    ●#9                   │ 11:04 · Peer 468 disconnected: feeler, onion, v2             │
+│ Freq 1.8 GHz · 4 cores       │               ⠘⢢⡀     ●#16              ⡜                      │ 11:04 · Peer 468 connected: feeler, onion, v2                │
+│ RAM  ■■■■■■■ 3.0/8.0G        │                 ⠑⢄     ⢣               ⡜      ⢀●#5             │ 11:03 · Peer 462 disconnected: inbound, ipv6, v2             │
+│ Swap ■■■■■■■ 0.0/2.0G        │                   ⠑⣄    ⢣      ●#1    ⡜     ⢀⠔⠁ ⣀●#466         │ 11:03 · Peer 466 connected: outbound full relay, ipv4, v2    │
+│ Load 0.84  Temp 52°C         │            in 300ms ⠳⡀   ⢣      out 100ms ⢀⠔⠁⢀⡤⠚               │ 11:02 · Peer 464 disconnected: feeler, onion, v2             │
+│ Disk 412 GB free             │            #15●⣀     ⠈⠢⡀  ⢣     30.2 ip4 v1 ⠔⠁                 │ 11:02 · Peer 464 connected: feeler, onion, v2                │
+╰──────────────────────────────╯                 ⠉⠓⢤⡀   ⠘⢢⡀ ⢣   ⢸   ⡜  ⢀⠔⢁⠤⠊                    │ 11:01 · Peer 462 connected: inbound, ipv6, v2                │
+╭─┐Bitcoin Core┌───────────────╮                    ⠈⠑⠤⢄  ⠑⠄ ⠣  ⠸  ⠜  ⠔⠡⠖⠁⣀●#10                 │ 11:00 · Peer 460 disconnected: feeler, onion, v2             │
+│                              │                        ⠉╭─────────────╮⠚⠉  out 50ms            │                                                              │
+│                              │                         │   900,018   │                        │                                                              │
 │                              │              #4●⠠⠤⠤⠤⠤⠤⠤⠤│   5m ago    │⠤⠤⠤⠤⠤⠤⠄●#3              │                                                              │
 │ Height  900,018              │              out 250ms  │ out 11 in 6 │        out 200ms       │                                                              │
-│ Headers 900,018 ✓            │                    ⣀⠤⠔⠊⠉╰─────────────╯⠒⠦⢄                     │                                                              │
-│ Verify  100.00%              │              #14●⠘⠉     ⡠⠂  ⢠⠂ ⢰ ⠐⡄  ⠢⡀   ⠉⠑●#11               │                                                              │
-│ Peers   11 out · 6 in        │              in 250ms ⡤⠋   ⢠⠇  ⢸  ⠸⡄  ⠈⠢⡀    in 100ms          │                                                              │
-│ Mempool 22,611 tx            │                    ⢀⠔⠋    ⢀⠎   ⢸   ⠱⡀   ⠈⠢⡀                    │                                                              │
-│ Diff    135.0 T              │                 #7●⠁     ⢀⡎    ⢸    ⢱⡀    ⠈●#6                 │                                                              │
-│                              │                       #13●     ●#2   ●#12   out 350ms          │                                                              │
-│                              │                       in 200ms              29.1 ip4 v2        │                                                              │
-│                              │                                                                │                                                              │
-╰──────────────────────────────╯                                                                ╰──────────────────────────────────────────────────────────────╯
+│ Headers 900,018 ✓            │              31.0 tor v2╰─────────────╯⡀       Knots ip4 v1    │                                                              │
+│ Verify  100.00%              │                  ⢀⡠⠔⠊⠁  ⢀⠔  ⡔  ⢰  ⢢ ⠐⢆ ⠈⠑⠦⣀                    │                                                              │
+│ Peers   11 out · 6 in        │             #14●⠊⠁    ⢀⠔⠁  ⡜   ⢸   ⢣  ⠑⢄   ⠉●#11               │                                                              │
+│ Mempool 22,611 tx            │             in 250ms ⠔⠁   ⡜    ⢸    ⢣   ⠑⣄                     │                                                              │
+│ Diff    135.0 T              │                   ⢀⠔⠁    ⡜     ⢸     ⢣ in 150ms                │                                                              │
+│                              │                 ⢀⠔⠁     ⡜    #2●      ●#12  ⠣⡄   29.1 ip4 v2   │                                                              │
+│                              │               ⢀⠔⠁   #13●     out 150ms       ⠈⠣⡄ out 350ms     │                                                              │
+│                              │            #7●⠁              29.1 ip4 v2       ⠈●#6            │                                                              │
+╰──────────────────────────────╯            out 400ms -2                                        ╰──────────────────────────────────────────────────────────────╯
   1 Overview    2 Peers    3 Mempool    4 Blocks    5 Node    6 Events     $69,559 <1m ago · Core 31.0.0 · mainnet · - 2000ms + · ▲ 2 · L log · ? help · q quit
