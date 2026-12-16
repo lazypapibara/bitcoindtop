@@ -4,7 +4,8 @@
 //! the centre to the star's edge.
 //!
 //! - **Round**: a peer seen for the first time takes the middle of the widest gap between the
-//!   places already taken, disconnected peers' included, and keeps it while it stays. Peers found
+//!   places already taken, disconnected peers' included, and keeps it while it stays. Of equal
+//!   gaps it takes one far from the last filled, so a few newcomers don't crowd one side. Peers found
 //!   together take theirs in id order. So a dot never moves round the star, and new ones spread
 //!   out where there is most room.
 //! - **Distance**: the connected peers ranked by their last ping, fastest nearest, those not pinged
@@ -221,10 +222,18 @@ struct Gap {
 }
 
 impl Ord for Gap {
-    /// Longer gaps first; of equal ones, the one that starts first.
+    /// Longer gaps first; equal ones by [`turn_order`] of their start, the lowest first.
     fn cmp(&self, other: &Self) -> Ordering {
-        self.length.total_cmp(&other.length).then_with(|| other.start.total_cmp(&self.start))
+        self.length.total_cmp(&other.length).then_with(|| turn_order(other.start).cmp(&turn_order(self.start)))
     }
+}
+
+/// The place of `start`, from 0 to 1, in the order that keeps each far from the ones before: its bits
+/// read backwards, which puts 0 first, then 1/2, 1/4, 3/4, 1/8, 5/8 and so on, the van der Corput
+/// sequence.
+fn turn_order(start: f64) -> u64 {
+    // From 1 to 2 every number has the same exponent, and the bits after it are the fraction's.
+    ((start + 1.0).to_bits() << 12).reverse_bits()
 }
 
 impl PartialOrd for Gap {
@@ -268,10 +277,10 @@ impl Gaps {
             return 0.0;
         };
         let half = gap.length / 2.0;
-        let middle = gap.start + half;
+        let middle = (gap.start + half).rem_euclid(1.0);
         self.heap.push(Gap { start: gap.start, length: half });
         self.heap.push(Gap { start: middle, length: half });
-        middle.rem_euclid(1.0)
+        middle
     }
 }
 
@@ -312,6 +321,18 @@ mod tests {
         star.update(&peers, &more, 5002);
         assert_eq!(star.points()[&9].around, 0.125);
         assert_eq!(star.points()[&2].around, 0.5);
+    }
+
+    /// Of equal gaps the next filled is far from the last, on the other side of the star first,
+    /// also where the gaps go round past the top with no place there.
+    #[test]
+    fn equal_gaps_alternate() {
+        let places = |taken: &[f64]| {
+            let mut gaps = Gaps::new(taken.iter().copied());
+            (0..7).map(|_| gaps.take()).collect::<Vec<f64>>()
+        };
+        assert_eq!(places(&[0.0]), [0.5, 0.25, 0.75, 0.125, 0.625, 0.375, 0.875]);
+        assert_eq!(places(&[0.75]), [0.25, 0.5, 0.0, 0.125, 0.625, 0.375, 0.875]);
     }
 
     /// Every reading of every star has its own generation, even one that changes nothing; a star
