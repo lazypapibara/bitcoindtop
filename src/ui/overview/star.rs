@@ -1283,6 +1283,54 @@ mod tests {
         assert_eq!(lens(6, 0), [id]);
     }
 
+    /// Every peer has its turn for the ping before any gets the client: one lower in the order keeps
+    /// its ping where the client of one before it would go.
+    #[test]
+    fn pings_come_before_clients() {
+        let at = |id: u64, x: i32, y: i32, angle: f64| {
+            let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: id, gone: None };
+            Dot { id, point, x, y, angle }
+        };
+        let app = app();
+        let mut peer = app.overview.as_ref().unwrap().peer_list.peers().first().unwrap().clone();
+        (peer.pingtime, peer.subver, peer.network) = (Some(0.123), "/Satoshi:29.0.0/".to_owned(), "ipv4".to_owned());
+        let right = std::f64::consts::FRAC_PI_2;
+        let dots = [at(1, 60, 10, right), at(2, 80, 11, -right)];
+        let info = HashMap::from([(1, &peer), (2, &peer)]);
+        let labels = place_labels(&mut Grid::new(120, 41), &dots, &HashMap::new(), &info, None, None);
+        let spans = |id: u64| labels[&id].iter().map(Row::span).collect::<Vec<_>>();
+        assert_eq!(spans(1), [(61, 10, 8)]);
+        assert_eq!(spans(2), [(72, 11, 8), (69, 12, 11)]);
+    }
+
+    /// A disconnected peer's id goes beside its dot or nowhere.
+    #[test]
+    fn gone_peers_ids_stay_beside() {
+        let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: 0, gone: Some(5) };
+        let dot = Dot { id: 7, point, x: 60, y: 10, angle: 1.0 };
+        let mut grid = Grid::new(120, 41);
+        let mut place = || place_labels(&mut grid, &[dot], &HashMap::new(), &HashMap::new(), None, None);
+        assert_eq!(place()[&7].iter().map(Row::span).collect::<Vec<_>>(), [(61, 10, 2)]);
+        let mut grid = Grid::new(120, 41);
+        grid.block(0, 10, 120, 1);
+        assert!(place_labels(&mut grid, &[dot], &HashMap::new(), &HashMap::new(), None, None).is_empty());
+    }
+
+    /// A label keeps off its own line and a cell away from other dots, though it touches its own.
+    #[test]
+    fn labels_keep_off_their_line_and_other_dots() {
+        let mut grid = Grid::new(80, 41);
+        let other = grid.index(50, 20).unwrap();
+        grid.dots[other] = true;
+        grid.blocked[other] = true;
+        let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
+        let dot = Dot { id: 2, point, x: 40, y: 20, angle: 1.0 };
+        let own = HashMap::from([(2, vec![grid.index(43, 21).unwrap()]), (3, vec![grid.index(43, 22).unwrap()])]);
+        let fit = |x: i32, y: i32| fits(&grid, &own, &dot, &[(x, y, 5)]);
+        assert!(fit(41, 20) && fit(44, 20) && !fit(45, 20) && !fit(51, 20) && fit(52, 20));
+        assert!(!fit(41, 21) && !fit(39, 21) && fit(44, 21) && fit(38, 21) && fit(41, 22));
+    }
+
     /// Labels may touch at their corners, but a label of several lines has no other one right above
     /// or below it, and on the same row two cells stay blank between labels.
     #[test]
@@ -1420,6 +1468,27 @@ mod tests {
         assert_ne!(turned, corner);
         let edge = reach(at, turned);
         assert!((0..4).map(f64::from).any(|step| cell_at(at, turned.sin_cos(), edge - step) == (x, y)));
+    }
+
+    /// A dot looks for a free cell as far as both ends of its ray, also where whole cells from the
+    /// place it belongs at don't end there.
+    #[test]
+    fn dots_reach_both_ends_of_their_ray() {
+        let right = std::f64::consts::FRAC_PI_2;
+        let at = Geometry { near: 10.5, ..centred(50.2, 38.0, None) };
+        for (radius, taken, x) in [(50.2, 72..120, 70), (10.5, 60..109, 110)] {
+            let mut grid = Grid::new(120, 41);
+            for x in taken {
+                grid.block(x, 0, 1, 41);
+            }
+            let (found, _, angle) = free_cell(&grid, at, right, radius).unwrap();
+            assert_eq!((found, angle), (x, right));
+        }
+        // And no farther: the only free cells are past the edge.
+        let at = Geometry { near: 10.5, ..centred(49.9, 38.0, None) };
+        let mut grid = Grid::new(120, 41);
+        grid.block(0, 0, 109, 41);
+        assert_eq!(free_cell(&grid, at, right, 10.5), None);
     }
 
     /// In an area narrower or lower than the star's shortest reach, a dot that belongs past the area
