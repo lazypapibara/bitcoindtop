@@ -4,8 +4,10 @@
 //! - The star fills its area rather than a circle: at each angle a dot may go as far as the
 //!   area's edge, keeping room at the sides for labels. A dot keeps its place round the star while
 //!   the peer stays; the place is a share of the area, so the corners, which have more room, take
-//!   more dots. Its distance follows the last ping, fastest nearest. A dot that would land on
-//!   another moves aside along its circle.
+//!   more dots. The shape depends on the area's size alone, so that the centre panel, whose width
+//!   changes with its text, doesn't turn the dots. A dot's distance follows the last ping, fastest
+//!   nearest; one that would land on another goes nearer or farther on its own ray, and turns only
+//!   when that is full.
 //! - The area's first and last rows stay blank but for the legend: no dot, line or label goes there.
 //! - Dots take the connection type's colour, paler for younger connections. A peer gone in the
 //!   last minute is a hollow dot without a line.
@@ -54,8 +56,10 @@ const CENTRE_HEIGHT: i32 = 5;
 const BRAILLE: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
 /// A braille cell with the middle two rows set: the legend's sample of a line.
 const LINE_SAMPLE: u8 = 0x02 | 0x10 | 0x04 | 0x20;
-/// How many times a dot moves aside before it takes its place anyway.
-const NUDGES: u32 = 40;
+/// How many rays either side of its own a dot tries when that one is taken all along.
+const TURNS: i32 = 8;
+/// How far from the centre the nearest dots are with a centre panel of the usual width.
+const USUAL_NEAR: f64 = 11.0;
 /// How many even angles the star's area is measured at, to turn a share of it into an angle.
 const SHARES: u32 = 2048;
 /// The largest share of the star's area the legend may take to have its corner kept.
@@ -461,13 +465,17 @@ fn lay_out(overview: &crate::collector::Overview, key: LayoutKey) -> Layout {
         reach_down: near,
         legend: None,
     };
-    let (geometry, sums, kept_legend) = outline(width, height, centre);
+    // Worked out as if the panel had its usual width, so that the star keeps its shape, and every
+    // dot its angle, when the panel's text gets longer or shorter.
+    let usual = Geometry { x: f64::from(width) / 2.0, near: USUAL_NEAR, ..centre };
+    let (outlined, sums, kept_legend) = outline(width, height, usual);
+    let geometry = Geometry { half_width: centre.half_width, near: centre.near, ..outlined };
     if let Some((x, y, width, height)) = kept_legend {
         grid.block(x, y, width, height);
     }
     let star = overview.peer_list.star();
     let block_peer = star.block_peer();
-    let dots = place_dots(&mut grid, star.points(), geometry, &sums, kept_legend);
+    let dots = place_dots(&mut grid, star.points(), geometry, &sums);
     let activity = |id: u64| {
         if block_peer == Some(id) {
             Activity::Block
@@ -477,7 +485,7 @@ fn lay_out(overview: &crate::collector::Overview, key: LayoutKey) -> Layout {
             Activity::Idle
         }
     };
-    let own_lines = draw_lines(&mut grid, &dots, geometry, &activity);
+    let own_lines = draw_lines(&mut grid, &dots, centre, &activity);
     let legend = kept_legend.or_else(|| {
         let free = legend_place(&grid);
         if let Some((x, y, width, height)) = free {
@@ -636,45 +644,18 @@ fn centre_lines(ctx: &Ctx<'_>) -> Vec<(String, Style)> {
 }
 
 /// The dots, in id order: each at the angle before which its share of the area `sums` lies, and
-/// its share of the way to the edge there, moved aside along its circle while the cell or one
-/// beside it is taken, or its row is to stay blank. Dots that still fall outside, in a blank row or
-/// in the cells `keep_clear` are left out: a star too crowded for a dot to find a free cell would
-/// otherwise put it there anyway.
-fn place_dots(
-    grid: &mut Grid,
-    points: &BTreeMap<u64, Point>,
-    at: Geometry,
-    sums: &[f64],
-    keep_clear: Option<Cells>,
-) -> Vec<Dot> {
+/// its share of the way to the edge there, or in the free cell nearest to that. Dots that fall
+/// outside the area, and those with no free cell within reach, are left out.
+fn place_dots(grid: &mut Grid, points: &BTreeMap<u64, Point>, at: Geometry, sums: &[f64]) -> Vec<Dot> {
     let mut dots = Vec::new();
     for (&id, point) in points {
-        let start = angle_at(sums, point.around);
-        let (mut angle, mut radius) = (start, at.near + (reach(at, start) - at.near) * point.distance);
-        let mut tries = 0;
-        let (x, y) = loop {
-            let x = floor(at.x + radius * angle.sin());
-            let y = floor((at.y - radius * angle.cos()) / 2.0);
-            let taken = (grid.inside(x, y) && !grid.open_row(y))
-                || grid.is_blocked(x, y)
-                || grid.is_blocked(x - 1, y)
-                || grid.is_blocked(x + 1, y);
-            if !taken || tries > NUDGES {
-                break (x, y);
-            }
-            tries += 1;
-            let sign = if tries % 2 == 1 { 1.0 } else { -1.0 };
-            angle = start + f64::from(tries.div_ceil(2)) * sign * (0.9 / radius);
-            if tries % 10 == 0 {
-                radius += 1.0;
-            }
-        };
-        let kept = keep_clear.is_some_and(|(left, top, width, height)| {
-            (left..left + width).contains(&x) && (top..top + height).contains(&y)
-        });
-        if !grid.inside(x, y) || !grid.open_row(y) || kept {
+        let angle = angle_at(sums, point.around);
+        let radius = at.near + (reach(at, angle) - at.near) * point.distance;
+        let (x, y) = cell_at(at, angle, radius);
+        if !grid.inside(x, y) {
             continue;
         }
+        let Some((x, y, angle)) = free_cell(grid, at, angle, radius) else { continue };
         grid.block(x, y, 1, 1);
         if let Some(cell) = grid.index(x, y).and_then(|i| grid.dots.get_mut(i)) {
             *cell = true;
@@ -682,6 +663,32 @@ fn place_dots(
         dots.push(Dot { id, point: *point, x, y, angle });
     }
     dots
+}
+
+/// The cell `radius` out from the centre at `angle`.
+fn cell_at(at: Geometry, angle: f64, radius: f64) -> (i32, i32) {
+    (floor(at.x + radius * angle.sin()), floor((at.y - radius * angle.cos()) / 2.0))
+}
+
+/// The cell for a dot that belongs at `angle` and `radius`, and the angle it is at: the nearest
+/// along its own ray that is free, as are the ones either side, in a row that isn't to stay blank.
+/// Only when the whole ray is taken does the dot turn, to the rays beside it: one that turns is
+/// harder to follow than one that moves nearer or farther.
+fn free_cell(grid: &Grid, at: Geometry, angle: f64, radius: f64) -> Option<(i32, i32, f64)> {
+    let free = |x: i32, y: i32| {
+        grid.inside(x, y) && grid.open_row(y) && (x - 1..=x + 1).all(|beside| !grid.is_blocked(beside, y))
+    };
+    let turns = std::iter::once(0).chain((1..=TURNS).flat_map(|n| [n, -n]));
+    turns.map(|n| angle + f64::from(n) * 0.9 / radius).find_map(|angle| {
+        let edge = reach(at, angle);
+        let steps = (0..).map(f64::from).take_while(|step| *step <= edge - at.near);
+        steps
+            .flat_map(|step| [radius + step, radius - step])
+            .filter(|radius| (at.near..=edge).contains(radius))
+            .map(|radius| cell_at(at, angle, radius))
+            .find(|&(x, y)| free(x, y))
+            .map(|(x, y)| (x, y, angle))
+    })
 }
 
 /// The connected peers' lines in braille dots, from the centre panel's border to just short of the
@@ -994,6 +1001,7 @@ fn claim(grid: &mut Grid, placed: &mut BTreeMap<u64, Placed>, id: u64, rows: Vec
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
@@ -1062,10 +1070,8 @@ mod tests {
             .collect();
         let lines = |drawn: &[u64]| {
             let mut grid = Grid::new(120, 40);
-            let dots: Vec<Dot> = place_dots(&mut grid, &points, at, &sums, None)
-                .into_iter()
-                .filter(|dot| drawn.contains(&dot.id))
-                .collect();
+            let dots: Vec<Dot> =
+                place_dots(&mut grid, &points, at, &sums).into_iter().filter(|dot| drawn.contains(&dot.id)).collect();
             draw_lines(&mut grid, &dots, at, &|id| if id == 2 { Activity::Tx } else { Activity::Idle });
             grid
         };
@@ -1223,7 +1229,7 @@ mod tests {
                 (u64::from(i), Point { around, distance, kind: Kind::Inbound, since: 0, gone: None })
             })
             .collect();
-        let dots = place_dots(&mut grid, &points, at, &sums, corner);
+        let dots = place_dots(&mut grid, &points, at, &sums);
         assert!(dots.len() > 300);
         let inside: Vec<(i32, i32)> = dots
             .iter()
@@ -1231,6 +1237,11 @@ mod tests {
             .filter(|&(i, j)| i >= x && i < x + width && j >= y && j < y + height)
             .collect();
         assert!(inside.is_empty(), "dots in the legend: {inside:?}");
+        let on_panel =
+            |dot: &Dot| (bx..bx + centre_width).contains(&dot.x) && (by..by + CENTRE_HEIGHT).contains(&dot.y);
+        assert!(!dots.iter().any(on_panel), "a dot on the centre panel");
+        let cells: HashSet<(i32, i32)> = dots.iter().map(|dot| (dot.x, dot.y)).collect();
+        assert_eq!(cells.len(), dots.len(), "two dots in a cell");
         assert!(dots.iter().all(|dot| dot.y > 0 && dot.y < 38), "a dot in the first or the last row");
     }
 
@@ -1245,14 +1256,85 @@ mod tests {
         }
     }
 
-    /// A dot that would land in the last row moves aside to the row above rather than being left out.
+    /// A dot whose cell is taken goes nearer or farther and keeps its angle: outward and inward from
+    /// the middle, inward from the edge, outward from the nearest circle.
+    #[test]
+    fn taken_dots_keep_their_angle() {
+        let at = centred(50.0, 38.0, None);
+        let sums = area(at);
+        for around in [0.0, 0.1, 0.25, 0.4, 0.8] {
+            for distance in [0.0, 0.5, 1.0] {
+                let point = Point { around, distance, kind: Kind::Full, since: 0, gone: None };
+                let points: BTreeMap<u64, Point> = (1..=5).map(|id| (id, point)).collect();
+                let dots = place_dots(&mut Grid::new(120, 41), &points, at, &sums);
+                assert_eq!(dots.len(), 5);
+                let cells: HashSet<(i32, i32)> = dots.iter().map(|dot| (dot.x, dot.y)).collect();
+                assert_eq!(cells.len(), 5);
+                assert!(dots.iter().all(|dot| dot.angle == angle_at(&sums, around)), "{around} {distance}: {dots:?}");
+            }
+        }
+    }
+
+    /// Only with its whole ray taken does a dot turn, by as little as finds it a cell.
+    #[test]
+    fn dots_turn_when_their_ray_is_full() {
+        let at = centred(50.0, 38.0, None);
+        let sums = area(at);
+        let point = Point { around: 0.25, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
+        let mut grid = Grid::new(120, 41);
+        // The ray runs to the right from the centre, between these two rows.
+        grid.block(60, 19, 60, 2);
+        let dots = place_dots(&mut grid, &BTreeMap::from([(1, point)]), at, &sums);
+        let turn = dots.first().unwrap().angle - angle_at(&sums, 0.25);
+        assert!(turn != 0.0 && turn.abs() < 0.1, "turned by {turn}");
+        assert!([18, 21].contains(&dots.first().unwrap().y));
+    }
+
+    /// The centre panel's width changes with its text, and the star stays as it is: the same legend,
+    /// and every dot at the same angle, with none on the panel or close to it. At 78 by 31 the legend's corner would
+    /// be kept with one width and not with the next if its cost counted the panel.
+    #[test]
+    fn the_centre_panel_turns_no_dot() {
+        let mut app = app();
+        for (width, height) in [(78, 31), (80, 22), (88, 39), (121, 40)] {
+            let mut before: Option<Vec<(u64, f64)>> = None;
+            let mut legends = HashSet::new();
+            let mut widths = HashSet::new();
+            for connections in [1, 10, 100, 1000, u32::MAX] {
+                let network = app.overview.as_mut().unwrap().network.as_mut().unwrap();
+                (network.connections_in, network.connections_out) = (connections, connections);
+                let _ = star(&app, width, height, Symbols::Braille);
+                let layout = app.view.star.borrow();
+                let layout = layout.as_ref().unwrap();
+                let ((bx, by), centre_width) = (layout.centre, layout.key.centre_width);
+                let near_panel = |dot: &Dot| {
+                    (bx - 2..bx + centre_width + 2).contains(&dot.x)
+                        && (by - 2..by + CENTRE_HEIGHT + 2).contains(&dot.y)
+                };
+                assert!(!layout.dots.iter().any(near_panel), "{width}x{height}, {centre_width}");
+                if connections == u32::MAX {
+                    // So wide that some rays are too short for their dots, which turn.
+                    continue;
+                }
+                let angles: Vec<(u64, f64)> = layout.dots.iter().map(|dot| (dot.id, dot.angle)).collect();
+                assert!(angles.len() > 5);
+                assert_eq!(before.get_or_insert_with(|| angles.clone()), &angles, "{width}x{height}, {centre_width}");
+                legends.insert(layout.legend);
+                widths.insert(centre_width);
+            }
+            assert!(widths.len() > 2);
+            assert_eq!(legends.len(), 1, "{width}x{height}: {legends:?}");
+        }
+    }
+
+    /// A dot that would land in the last row moves nearer, to the row above, rather than being left out.
     #[test]
     fn dots_move_off_the_last_row() {
         let at = centred(50.0, 38.5, None);
         let sums = area(at);
         let point = Point { around: 0.5, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
         let mut grid = Grid::new(120, 40);
-        let dots = place_dots(&mut grid, &BTreeMap::from([(1, point)]), at, &sums, None);
+        let dots = place_dots(&mut grid, &BTreeMap::from([(1, point)]), at, &sums);
         assert_eq!(dots.iter().map(|dot| dot.y).collect::<Vec<_>>(), [38]);
     }
 
