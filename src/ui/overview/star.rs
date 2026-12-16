@@ -909,13 +909,12 @@ fn place_id(
 ) {
     let id = id_line(dot);
     let len = width_of(&id);
-    // Right above or below a label's second row, the id would read as its owner.
-    let by_second_row = |x: i32, y: i32| {
-        let is_second = |x: i32, y: i32| {
-            let rows = grid.label(x, y).and_then(|owner| placed.get(&owner));
-            rows.and_then(|rows| rows.get(1)).is_some_and(|second| second.y == y)
-        };
-        (x..x + len).any(|x| is_second(x, y - 1) || is_second(x, y + 1))
+    // Right below either row of a label of two, or right above its second, the id would read as part
+    // of it.
+    let by_two_rows = |x: i32, y: i32| {
+        let second =
+            |x: i32, y: i32| grid.label(x, y).and_then(|owner| placed.get(&owner)).and_then(|rows| rows.get(1));
+        (x..x + len).any(|x| second(x, y - 1).is_some() || second(x, y + 1).is_some_and(|second| second.y == y + 1))
     };
     let inward = if on_right(dot) { dot.x - len } else { dot.x + 1 };
     let sides = [outward(dot, len), inward];
@@ -926,7 +925,7 @@ fn place_id(
     let above_or_below = [away, -away].into_iter().flat_map(|up| columns.map(|x| (x, dot.y + up)));
     let place = beside
         .chain(above_or_below.filter(|_| stacked))
-        .find(|&(x, y)| fits(grid, own_lines, dot, &[(x, y, len)]) && !by_second_row(x, y));
+        .find(|&(x, y)| fits(grid, own_lines, dot, &[(x, y, len)]) && !by_two_rows(x, y));
     if let Some((x, y)) = place {
         claim(grid, placed, dot.id, vec![Row { x, y, segments: id }]);
     }
@@ -1347,7 +1346,7 @@ mod tests {
         let mut grid = Grid::new(120, 41);
         grid.block(0, 10, 120, 1);
         assert!(place_labels(&mut grid, &[dot], &HashMap::new(), &HashMap::new(), None, None).is_empty());
-        // Right above or below another label it goes only where that has its first row.
+        // It goes right below another label only when that has one row, and right above its first row.
         let beside = |other: &[Span]| {
             let row = |&(x, y, len): &Span| Row {
                 x,
@@ -1361,7 +1360,8 @@ mod tests {
         };
         assert_eq!([beside(&[(61, 9, 1)]), beside(&[(61, 11, 1)]), beside(&[(61, 11, 1), (61, 12, 1)])], [61; 3]);
         assert_eq!(beside(&[(61, 8, 1), (61, 9, 1)]), 58);
-        // A second row longer than the first reaches below the dot's id, next to the first row.
+        // Also where one row is longer than the other and alone reaches over or under the id.
+        assert_eq!(beside(&[(61, 9, 14), (70, 10, 5)]), 58);
         assert_eq!(beside(&[(70, 10, 5), (61, 11, 14)]), 58);
     }
 
