@@ -909,10 +909,13 @@ fn place_id(
 ) {
     let id = id_line(dot);
     let len = width_of(&id);
-    // Right below a label's second row, the id would read as its owner.
-    let below_rows = |x: i32, y: i32| {
-        let above = |x: i32| grid.label(x, y - 1).and_then(|owner| placed.get(&owner));
-        (x..x + len).filter_map(above).any(|rows| rows.len() > 1)
+    // Right above or below a label's second row, the id would read as its owner.
+    let by_second_row = |x: i32, y: i32| {
+        let is_second = |x: i32, y: i32| {
+            let rows = grid.label(x, y).and_then(|owner| placed.get(&owner));
+            rows.and_then(|rows| rows.get(1)).is_some_and(|second| second.y == y)
+        };
+        (x..x + len).any(|x| is_second(x, y - 1) || is_second(x, y + 1))
     };
     let inward = if on_right(dot) { dot.x - len } else { dot.x + 1 };
     let sides = [outward(dot, len), inward];
@@ -923,7 +926,7 @@ fn place_id(
     let above_or_below = [away, -away].into_iter().flat_map(|up| columns.map(|x| (x, dot.y + up)));
     let place = beside
         .chain(above_or_below.filter(|_| stacked))
-        .find(|&(x, y)| fits(grid, own_lines, dot, &[(x, y, len)]) && !below_rows(x, y));
+        .find(|&(x, y)| fits(grid, own_lines, dot, &[(x, y, len)]) && !by_second_row(x, y));
     if let Some((x, y)) = place {
         claim(grid, placed, dot.id, vec![Row { x, y, segments: id }]);
     }
@@ -1344,16 +1347,40 @@ mod tests {
         let mut grid = Grid::new(120, 41);
         grid.block(0, 10, 120, 1);
         assert!(place_labels(&mut grid, &[dot], &HashMap::new(), &HashMap::new(), None, None).is_empty());
-        // Right below another label it goes only where that has a single row.
-        let label = |y: i32, count: i32| {
-            let rows = (y..y + count).map(|y| Row { x: 61, y, segments: vec![("x".to_owned(), Ink::Faint)] }).collect();
+        // Right above or below another label it goes only where that has its first row.
+        let beside = |other: &[Span]| {
+            let row = |&(x, y, len): &Span| Row {
+                x,
+                y,
+                segments: vec![("x".repeat(usize::try_from(len).unwrap()), Ink::Faint)],
+            };
             let (mut grid, mut placed) = (Grid::new(120, 41), BTreeMap::new());
-            claim(&mut grid, &mut placed, 1, rows);
+            claim(&mut grid, &mut placed, 1, other.iter().map(row).collect());
             place_id(&mut grid, &mut placed, &HashMap::new(), &dot, false);
             placed[&7][0].x
         };
-        assert_eq!([label(9, 1), label(11, 1), label(7, 2), label(11, 2)], [61; 4]);
-        assert_eq!(label(8, 2), 58);
+        assert_eq!([beside(&[(61, 9, 1)]), beside(&[(61, 11, 1)]), beside(&[(61, 11, 1), (61, 12, 1)])], [61; 3]);
+        assert_eq!(beside(&[(61, 8, 1), (61, 9, 1)]), 58);
+        // A second row longer than the first reaches below the dot's id, next to the first row.
+        assert_eq!(beside(&[(70, 10, 5), (61, 11, 14)]), 58);
+    }
+
+    /// Where two disconnected peers have room for one id, the latest gone gets it.
+    #[test]
+    fn the_latest_gone_shows_first() {
+        let dot = |id: u64, gone: u64, x: i32, angle: f64| {
+            let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: 0, gone: Some(gone) };
+            Dot { id, point, x, y: 10, angle }
+        };
+        // Four free cells between the dots, and none on their other sides.
+        for (first, second, shown) in [(5, 9, 2), (9, 5, 1)] {
+            let mut grid = Grid::new(80, 41);
+            grid.block(0, 10, 40, 1);
+            grid.block(45, 10, 35, 1);
+            let dots = [dot(1, first, 39, 1.0), dot(2, second, 45, -1.0)];
+            let labels = place_labels(&mut grid, &dots, &HashMap::new(), &HashMap::new(), None, None);
+            assert_eq!(labels.keys().copied().collect::<Vec<_>>(), [shown]);
+        }
     }
 
     /// The cell either side of a label loses the lines of others and keeps the peer's own.
