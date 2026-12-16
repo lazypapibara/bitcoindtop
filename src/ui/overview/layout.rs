@@ -321,6 +321,10 @@ mod tests {
             assert!(a.panels.is_empty());
             assert_eq!((a.status, a.star), (Some(Rect::new(0, 0, width, 1)), Rect::new(0, 1, width, height - 2)));
         }
+        // Bands, from the first height that leaves the star its rows.
+        assert!(at(80, 31).panels.is_empty());
+        let a = at(80, 32);
+        assert_eq!((panels(&a), a.star), (vec![Core, Events], Rect::new(0, 0, 80, 22)));
         // One column, on the left, from the first width that leaves the star its room.
         assert_eq!(at(96, 30).star, Rect::new(32, 0, 64, 29));
         let a = at(100, 30);

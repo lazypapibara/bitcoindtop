@@ -460,7 +460,7 @@ pub(super) fn last_block_age(ctx: &Ctx<'_>, seconds: f64) -> String {
     }
 }
 
-/// The traffic's history, download above upload (wide layout).
+/// The traffic's history, download above upload.
 fn traffic_history(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     let overview = ctx.app.overview.as_deref();
     let width = usize::from(area.width.saturating_sub(FRAME));
@@ -531,7 +531,13 @@ fn download(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
     use super::*;
+    use crate::collector::{Overview, Traffic};
     use crate::ui::app::App;
     use crate::ui::theme::Theme;
     use crate::ui::widgets::Symbols;
@@ -560,22 +566,58 @@ mod tests {
         });
     }
 
-    /// The totals lose the spaces after the arrows, then their decimals, rather than being cut.
+    /// An app that has read the node's totals twice, a second and `bytes` apart.
+    fn with_traffic(bytes: u64) -> App {
+        let mut app = App::default();
+        for (at, total) in [(0.0, 0), (1.0, bytes)] {
+            let mut overview = Overview::default();
+            overview.read_at.totals = Some(at);
+            overview.traffic = Some(Traffic { received: total, sent: total });
+            app.histories.take(&overview);
+            app.overview = Some(Box::new(overview));
+        }
+        app
+    }
+
+    /// The rates and the totals lose the spaces after the arrows, then the totals their decimals,
+    /// rather than being cut.
     #[test]
-    fn totals_fit() {
-        let total = |bytes| {
-            let traffic = Some(crate::collector::Traffic { received: bytes, sent: bytes });
-            let overview = Some(Box::new(crate::collector::Overview { traffic, ..Default::default() }));
-            let text = std::cell::RefCell::new(String::new());
-            with_ctx(&App { overview, ..App::default() }, |ctx| {
+    fn amounts_fit() {
+        let check = |bytes, rates: &str, total: &str| {
+            with_ctx(&with_traffic(bytes), |ctx| {
                 let lines = network(ctx, 26, false);
-                *text.borrow_mut() = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+                let text = |i: usize| lines[i].spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+                assert_eq!([text(0), text(1)], [rates, total]);
             });
-            text.into_inner()
         };
-        assert_eq!(total(99 << 20), "Total ↓ 99.0 MB ↑ 99.0 MB");
-        assert_eq!(total(327 << 20), "Total ↓327.0 MB ↑327.0 MB");
-        assert_eq!(total(1000 << 20), "Total ↓1000 MB ↑1000 MB");
+        check(99 << 20, "↓ 99.0 MB/s ↑ 99.0 MB/s", "Total ↓ 99.0 MB ↑ 99.0 MB");
+        check(327 << 20, "↓ 327.0 MB/s ↑ 327.0 MB/s", "Total ↓327.0 MB ↑327.0 MB");
+        check(1000 << 20, "↓1000.0 MB/s ↑1000.0 MB/s", "Total ↓1000 MB ↑1000 MB");
+    }
+
+    /// A panel exactly as wide as its full form needs keeps that form from frame to frame; one a
+    /// column narrower has the short one.
+    #[test]
+    fn full_form_stays() {
+        let draw = |ctx: &Ctx<'_>, width| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
+            terminal.draw(|frame| draw_panel(frame, frame.area(), ctx, Panel::Network, false)).unwrap();
+            terminal.backend().to_string()
+        };
+        let key = WidthKey { screen: Screen::Overview, panel: Panel::Network as u8, full: true };
+        let natural = Cell::new(0);
+        with_ctx(&with_traffic(99 << 20), |ctx| {
+            draw(ctx, 60);
+            natural.set(kept_width(ctx, key).unwrap());
+        });
+        for (width, full) in [(natural.get(), true), (natural.get() - 1, false)] {
+            with_ctx(&with_traffic(99 << 20), |ctx| {
+                for _ in 0..3 {
+                    let text = draw(ctx, width);
+                    assert_eq!(text.contains("99.0 MB   ↑"), full, "{width}:\n{text}");
+                }
+            });
+        }
     }
 
     /// The line below the mempool's graph loses its words, then goes, rather than being cut.
