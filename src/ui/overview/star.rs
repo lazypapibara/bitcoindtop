@@ -942,9 +942,9 @@ fn ping_segments(peer: &PeerInfo, tip: Option<u64>) -> Vec<Segment> {
     segments
 }
 
-/// Whether `rows` can be `dot`'s label: inside the star's open rows, two blank cells from another label on the
-/// row, a cell from any other dot, over no blocked cell or the peer's own line, and with the rows
-/// above and below free of other labels when it has more than one line.
+/// Whether `rows` can be `dot`'s label: inside the star's open rows, two blank cells from another
+/// label on the row, a cell from any other dot, over no blocked cell or the peer's own line, and
+/// with the rows above and below free of other labels when it has more than one line.
 fn fits(grid: &Grid, own_lines: &HashMap<u64, Vec<usize>>, dot: &Dot, rows: &[Row]) -> bool {
     let own = own_lines.get(&dot.id);
     let several = rows.len() > 1;
