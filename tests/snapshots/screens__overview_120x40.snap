@@ -4,7 +4,7 @@ expression: "render(&app, width, height)"
 ---
                                                                                         ╭─┐System┌─────────────────────╮
         450ms #8●⡀                                 ○#468  ●#9 500ms                     │ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  │
-     31.0 tor v2 ⠑⢄                                      ⡸ 30.2 ip4 v1                  │ Freq 1.8 GHz · 4 cores       │
+     31.0 tor v2 ⠑⢄                                      ⡸⠁30.2 ip4 v1                  │ Freq 1.8 GHz · 4 cores       │
                   ⠈⠲ 350ms #16●                         ⢠⠃                              │ RAM  ■■■■■■■ 3.0/8.0G        │
                     ⠑⢆        ⠈⢣                       ⢠⠊         ⢀●#5 300ms            │ Swap ■■■■■■■ 0.0/2.0G        │
                       ⠱⡀       ⠈⢆                      ⡎         ⡠⠊ 30.2 ip4 v1         │ Load 0.84  Temp 52°C         │
@@ -13,7 +13,7 @@ expression: "render(&app, width, height)"
                           ⠈⠦⡀     ⠙⡄                ⢀⠇      ⢀⠜⠁                         ╭─┐Bitcoin Core┌───────────────╮
                             ⠱⢄     ⠱⡀              ⢀⠏      ⡠⠃                           │ Height  900,018              │
                              ⠈⠢⡀    ⢱       ●#1 100ms    ⢠⠜                             │ Headers 900,018 ✓            │
-                               ⠑⢄    ⢣       30.2 ip4 v1 ⠃       ⣀●#13 200ms            │ Verify  100.00%              │
+                               ⠑⢄    ⢣      ⢸30.2 ip4 v1 ⠃       ⣀●#13 200ms            │ Verify  100.00%              │
               150ms #12●⣀       ⠈⠣⡀  ⠈⢣     ⢸    ⢠⠃   ⢀⠞      ⢀⠤⠋                       │ Peers   11 out · 6 in        │
                          ⠉⠢⢄      ⠉⢆  ⠈⢆    ⢸   ⢀⠇   ⡰⠁    ⢀⡠⠊⠁                         │ Mempool 22,611 tx            │
                             ⠑⠢⣀     ⠱⡀ ⠈⡆   ⢸   ⡎  ⣀⠎    ⡠⠒⠁                            │ Diff    135.0 T              │

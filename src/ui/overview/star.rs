@@ -23,8 +23,9 @@
 //!   the ping before it, and both rows end there. Disconnected peers keep their id where room is
 //!   left beside them.
 //! - A label never covers a dot, the centre, the legend, another label or its own line, and keeps two
-//!   blank cells from another label on its row. It may cover other peers' lines, but one with more
-//!   than the id only a few cells of them, so that the lines can still be followed.
+//!   blank cells from another label on its row. It may cover other peers' lines, but with more
+//!   than the id only a few cells of them, so that the lines can still be followed. No other label
+//!   touches its second row, which would then read as that one's.
 //! - The legend has the bottom left corner kept for it when it takes little of the area: the star's
 //!   edge then goes round it, so no dot or line reaches it. Otherwise it takes the first corner with
 //!   no dot and no line in it: bottom left, bottom right, top left, top right; with none free it is
@@ -64,8 +65,8 @@ const LINE_SAMPLE: u8 = 0x02 | 0x10 | 0x04 | 0x20;
 const TURNS: i32 = 8;
 /// How far from the centre the nearest dots are with a centre panel of the usual width.
 const USUAL_NEAR: f64 = 11.0;
-/// The most cells of other peers' lines a label may cover to show more than the id.
-const MOST_COVERED: usize = 5;
+/// The most cells of other peers' lines a label may cover beyond the ones its id covers.
+const MOST_COVERED: usize = 4;
 /// How many even angles the star's area is measured at, to turn a share of it into an angle.
 const SHARES: u32 = 2048;
 /// The largest share of the star's area the legend may take to have its corner kept.
@@ -545,7 +546,7 @@ fn paint(
             let Some(i) = grid.index(x, y) else { continue };
             let (Some(&bits), Some(&Some(activity))) = (grid.bits.get(i), grid.activity.get(i)) else { continue };
             let symbol = line_symbol(ctx.symbols, bits);
-            put(buffer, x, y, &symbol, line_style(activity));
+            put(buffer, x, y, symbol.encode_utf8(&mut [0; 4]), line_style(activity));
         }
     }
     let set = if ctx.symbols == Symbols::Tty { border::PLAIN } else { border::ROUNDED };
@@ -610,13 +611,6 @@ fn paint(
             if dot.connected() { style.add_modifier(Modifier::BOLD) } else { style }
         });
         for row in rows {
-            let len = row.len();
-            for i in [-1, len] {
-                let (x, y) = (row.x + i, row.y);
-                if grid.inside(x, y) && !grid.is_dot(x, y) && grid.label(x, y).is_none() && !grid.is_blocked(x, y) {
-                    put(buffer, x, y, " ", ctx.styles.base);
-                }
-            }
             let mut x = row.x;
             for (text, ink) in &row.segments {
                 let style = match ink {
@@ -757,11 +751,11 @@ fn draw_lines(
 }
 
 /// A line's cell in the symbol set: its braille dots, or one middle dot in the other sets.
-fn line_symbol(symbols: Symbols, bits: u8) -> String {
+fn line_symbol(symbols: Symbols, bits: u8) -> char {
     match symbols {
-        Symbols::Braille => char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' ').to_string(),
-        Symbols::Block => "·".to_owned(),
-        Symbols::Tty => ".".to_owned(),
+        Symbols::Braille => char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' '),
+        Symbols::Block => '·',
+        Symbols::Tty => '.',
     }
 }
 
@@ -770,7 +764,7 @@ fn legend_items(ctx: &Ctx<'_>) -> [[(String, Style, &'static str); 3]; 3] {
     let star = &ctx.theme.star;
     let (dot, gone) = dot_symbols(ctx.symbols);
     let oldest = |shades: &Shades| shade_style(shades.at(3));
-    let line = |color| (line_symbol(ctx.symbols, LINE_SAMPLE), fg(color));
+    let line = |color| (line_symbol(ctx.symbols, LINE_SAMPLE).to_string(), fg(color));
     let [(block_line, block_style), (tx_line, tx_style), (idle_line, idle_style)] =
         [line(star.line_block), line(star.line_tx), line(star.line_idle)];
     [
@@ -857,16 +851,22 @@ fn place_labels(
     for dot in &connected {
         place_id(grid, &mut placed, own_lines, dot, true);
     }
-    // These start from the id's own cells, so a label grows where its id is and never moves.
+    // Only an id beside its dot on the side away from the centre grows, and where it is.
     let full: Vec<(&Dot, Vec<Row>)> = connected
         .into_iter()
+        .filter(|dot| {
+            let id = placed.get(&dot.id).and_then(|rows| rows.first()).map(Row::span);
+            id.is_some_and(|(x, y, len)| (x, y) == (outward(dot, len), dot.y))
+        })
         .filter_map(|dot| info.get(&dot.id).map(|peer| (dot, full_label(dot, peer, tip))))
         .collect();
     for count in [1, 2] {
         for (dot, rows) in &full {
             let Some(rows) = rows.get(..count) else { continue };
             let spans: Vec<Span> = rows.iter().map(Row::span).collect();
-            if covered(grid, &spans) <= MOST_COVERED && fits(grid, own_lines, dot, &spans) {
+            let id = width_of(&id_line(dot));
+            let more = covered(grid, &spans) - covered(grid, &[(outward(dot, id), dot.y, id)]);
+            if more <= MOST_COVERED && fits(grid, own_lines, dot, &spans) {
                 claim(grid, &mut placed, dot.id, rows.to_vec());
             }
         }
@@ -876,7 +876,25 @@ fn place_labels(
     for dot in gone {
         place_id(grid, &mut placed, own_lines, dot, false);
     }
+    clear_margins(grid, own_lines, &placed);
     placed
+}
+
+/// Takes the lines out of the cell either side of each label's rows, so that the text stands clear
+/// of them; but not the peer's own line, which often starts right there, below the dot.
+fn clear_margins(grid: &mut Grid, own_lines: &HashMap<u64, Vec<usize>>, placed: &BTreeMap<u64, Vec<Row>>) {
+    for (id, rows) in placed {
+        for (start, y, len) in rows.iter().map(Row::span) {
+            for k in [start - 1, start + len].map(|x| grid.index(x, y)).into_iter().flatten() {
+                if own_lines.get(id).is_some_and(|cells| cells.binary_search(&k).is_ok()) {
+                    continue;
+                }
+                if let (Some(bits), Some(activity)) = (grid.bits.get_mut(k), grid.activity.get_mut(k)) {
+                    (*bits, *activity) = (0, None);
+                }
+            }
+        }
+    }
 }
 
 /// Writes a dot's id in the first place where it fits: beside the dot, the side away from the centre
@@ -891,14 +909,21 @@ fn place_id(
 ) {
     let id = id_line(dot);
     let len = width_of(&id);
-    let (right, left) = (dot.x + 1, dot.x - len);
-    let sides = if on_right(dot) { [right, left] } else { [left, right] };
+    // Right below a label's second row, the id would read as its owner.
+    let below_rows = |x: i32, y: i32| {
+        let above = |x: i32| grid.label(x, y - 1).and_then(|owner| placed.get(&owner));
+        (x..x + len).filter_map(above).any(|rows| rows.len() > 1)
+    };
+    let inward = if on_right(dot) { dot.x - len } else { dot.x + 1 };
+    let sides = [outward(dot, len), inward];
     let away = if dot.angle.cos() >= 0.0 { -1 } else { 1 };
+    // With no room in the middle at most one of the other two has any, so their order doesn't matter.
     let columns = [dot.x - len / 2, dot.x, dot.x - len + 1];
     let beside = sides.into_iter().map(|x| (x, dot.y));
     let above_or_below = [away, -away].into_iter().flat_map(|up| columns.map(|x| (x, dot.y + up)));
-    let place =
-        beside.chain(above_or_below.filter(|_| stacked)).find(|&(x, y)| fits(grid, own_lines, dot, &[(x, y, len)]));
+    let place = beside
+        .chain(above_or_below.filter(|_| stacked))
+        .find(|&(x, y)| fits(grid, own_lines, dot, &[(x, y, len)]) && !below_rows(x, y));
     if let Some((x, y)) = place {
         claim(grid, placed, dot.id, vec![Row { x, y, segments: id }]);
     }
@@ -907,6 +932,11 @@ fn place_id(
 /// Whether a dot is on the star's right half, where labels go on the right of their dots.
 fn on_right(dot: &Dot) -> bool {
     dot.angle.sin() >= 0.0
+}
+
+/// The first column of a row of `len` cells beside a dot, on the side away from the centre.
+fn outward(dot: &Dot, len: i32) -> i32 {
+    if on_right(dot) { dot.x + 1 } else { dot.x - len }
 }
 
 /// A dot's id, as its label shows it.
@@ -919,8 +949,7 @@ fn id_line(dot: &Dot) -> Line {
 /// network and transport.
 fn full_label(dot: &Dot, peer: &PeerInfo, tip: Option<u64>) -> Vec<Row> {
     let (id, ping, space) = (id_line(dot), ping_line(peer, tip), vec![(" ".to_owned(), Ink::Faint)]);
-    let right = on_right(dot);
-    let mut lines = vec![if right { [id, space, ping].concat() } else { [ping, space, id].concat() }];
+    let mut lines = vec![if on_right(dot) { [id, space, ping].concat() } else { [ping, space, id].concat() }];
     if dot.point.kind != Kind::Inbound {
         let client = format!(
             "{} {} {}",
@@ -930,17 +959,15 @@ fn full_label(dot: &Dot, peer: &PeerInfo, tip: Option<u64>) -> Vec<Row> {
         );
         lines.push(vec![(client, Ink::Faint)]);
     }
-    let row = |(segments, y): (Line, i32)| {
-        let x = if right { dot.x + 1 } else { dot.x - width_of(&segments) };
-        Row { x, y, segments }
-    };
+    let row = |(segments, y): (Line, i32)| Row { x: outward(dot, width_of(&segments)), y, segments };
     lines.into_iter().zip(dot.y..).map(row).collect()
 }
 
 /// A peer's last ping, and how many blocks it is behind.
 fn ping_line(peer: &PeerInfo, tip: Option<u64>) -> Line {
-    let ping = match peer.pingtime {
-        Some(seconds) if seconds < 1.0 => format!("{:.0}ms", seconds * 1000.0),
+    let ping = match peer.pingtime.filter(|seconds| seconds.is_finite() && *seconds >= 0.0) {
+        // From 999.5 milliseconds on they would round to 1000.
+        Some(seconds) if seconds < 0.9995 => format!("{:.0}ms", seconds * 1000.0),
         Some(seconds) => format!("{seconds:.1}s"),
         None => "–".to_owned(),
     };
@@ -961,12 +988,12 @@ fn covered(grid: &Grid, spans: &[Span]) -> usize {
 
 /// Whether `dot`'s label can take the cells `spans`: inside the star's open rows, two blank cells
 /// from another label on the row, a cell from any other dot, over no blocked cell or the peer's own
-/// line, and with no other label right above or below when it has more than one row.
+/// line, and, when there are two rows, with no other label right below the first, nor right above or
+/// below the second.
 fn fits(grid: &Grid, own_lines: &HashMap<u64, Vec<usize>>, dot: &Dot, spans: &[Span]) -> bool {
     let own = own_lines.get(&dot.id);
-    let several = spans.len() > 1;
     let other = |x: i32, y: i32| grid.label(x, y).is_some_and(|owner| owner != dot.id);
-    spans.iter().all(|&(start, y, len)| {
+    spans.iter().enumerate().all(|(row, &(start, y, len))| {
         if start < 0 || start + len > grid.width || !grid.open_row(y) {
             return false;
         }
@@ -977,7 +1004,10 @@ fn fits(grid: &Grid, own_lines: &HashMap<u64, Vec<usize>>, dot: &Dot, spans: &[S
             && (start..start + len).all(|x| {
                 let on_own_line =
                     || grid.index(x, y).is_some_and(|k| own.is_some_and(|cells| cells.binary_search(&k).is_ok()));
-                !grid.is_blocked(x, y) && !on_own_line() && (!several || (!other(x, y - 1) && !other(x, y + 1)))
+                !grid.is_blocked(x, y)
+                    && !on_own_line()
+                    && (row == 0 || !other(x, y - 1))
+                    && (spans.len() == 1 || !other(x, y + 1))
             })
     })
 }
@@ -1254,8 +1284,8 @@ mod tests {
         assert_eq!(label(Kind::Full, 40, 8, &[left, right, (0, 7, 80, 1)]), rows(&[(39, 9, "#7")]));
     }
 
-    /// A label covers a few cells of other peers' lines to show the ping or the client, and no more;
-    /// the id has no such limit.
+    /// Beyond the cells its id covers, a label covers a few of other peers' lines to show the ping or
+    /// the client, and no more; the id has no such limit.
     #[test]
     fn labels_cover_few_line_cells() {
         let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
@@ -1278,9 +1308,9 @@ mod tests {
         let all = lens(0, 0);
         let (first, id) = (all[0], 2);
         assert_eq!(all.len(), 2);
-        assert_eq!((lens(5, 0), lens(3, 2)), (all.clone(), all));
-        assert_eq!((lens(5, 1), lens(3, 3)), (vec![first], vec![first]));
-        assert_eq!(lens(6, 0), [id]);
+        assert_eq!((lens(6, 0), lens(4, 2), lens(0, 4)), (all.clone(), all.clone(), all));
+        assert_eq!((lens(6, 1), lens(4, 3), lens(0, 5)), (vec![first], vec![first], vec![first]));
+        assert_eq!(lens(7, 0), [id]);
     }
 
     /// Every peer has its turn for the ping before any gets the client: one lower in the order keeps
@@ -1314,6 +1344,53 @@ mod tests {
         let mut grid = Grid::new(120, 41);
         grid.block(0, 10, 120, 1);
         assert!(place_labels(&mut grid, &[dot], &HashMap::new(), &HashMap::new(), None, None).is_empty());
+        // Right below another label it goes only where that has a single row.
+        let label = |y: i32, count: i32| {
+            let rows = (y..y + count).map(|y| Row { x: 61, y, segments: vec![("x".to_owned(), Ink::Faint)] }).collect();
+            let (mut grid, mut placed) = (Grid::new(120, 41), BTreeMap::new());
+            claim(&mut grid, &mut placed, 1, rows);
+            place_id(&mut grid, &mut placed, &HashMap::new(), &dot, false);
+            placed[&7][0].x
+        };
+        assert_eq!([label(9, 1), label(11, 1), label(7, 2), label(11, 2)], [61; 4]);
+        assert_eq!(label(8, 2), 58);
+    }
+
+    /// The cell either side of a label loses the lines of others and keeps the peer's own.
+    #[test]
+    fn labels_leave_their_own_line_whole() {
+        let mut grid = Grid::new(80, 41);
+        let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
+        let dot = Dot { id: 7, point, x: 40, y: 10, angle: 0.0 };
+        // Straight down from the dot, and another line down past the end of the id.
+        let [own, other] = [40, 43].map(|x| grid.index(x, 11).unwrap());
+        let beside = grid.index(43, 10).unwrap();
+        for k in [own, other, beside] {
+            (grid.bits[k], grid.activity[k]) = (1, Some(Activity::Idle));
+        }
+        let rows = |y: i32, len: usize| Row { x: 41, y, segments: vec![("x".repeat(len), Ink::Faint)] };
+        let placed = BTreeMap::from([(dot.id, vec![rows(10, 2), rows(11, 2)])]);
+        clear_margins(&mut grid, &HashMap::from([(7, vec![own])]), &placed);
+        assert_eq!([own, other, beside].map(|k| grid.activity[k].is_some()), [true, false, false]);
+        assert_eq!([own, other, beside].map(|k| grid.bits[k]), [1, 0, 0]);
+    }
+
+    /// The last ping as labels show it, with the blocks the peer is behind.
+    #[test]
+    fn pings_read_well() {
+        let app = app();
+        let mut peer = app.overview.as_ref().unwrap().peer_list.peers().first().unwrap().clone();
+        peer.synced_blocks = 5;
+        let mut text = |ping: Option<f64>, tip: u64| {
+            peer.pingtime = ping;
+            ping_line(&peer, Some(tip)).into_iter().map(|(text, _)| text).collect::<String>()
+        };
+        assert_eq!(
+            [0.0, 0.0424, 0.9994, 0.9996, 12.34].map(|s| text(Some(s), 5)),
+            ["0ms", "42ms", "999ms", "1.0s", "12.3s"]
+        );
+        assert_eq!([None, Some(-0.5), Some(f64::INFINITY)].map(|s| text(s, 5)), ["–"; 3]);
+        assert_eq!((text(Some(0.2), 8), text(Some(0.2), 3)), ("200ms -3".to_owned(), "200ms".to_owned()));
     }
 
     /// A label keeps off its own line and a cell away from other dots, though it touches its own.
@@ -1331,10 +1408,10 @@ mod tests {
         assert!(!fit(41, 21) && !fit(39, 21) && fit(44, 21) && fit(38, 21) && fit(41, 22));
     }
 
-    /// Labels may touch at their corners, but a label of several lines has no other one right above
-    /// or below it, and on the same row two cells stay blank between labels.
+    /// Nothing touches a label's second row but at the corners, nor the first from below; another
+    /// label may end right above the first. On the same row two cells stay blank between labels.
     #[test]
-    fn labels_touch_only_at_corners() {
+    fn second_rows_stand_clear() {
         let mut grid = Grid::new(80, 41);
         for x in 10..15 {
             let cell = grid.index(x, 5).unwrap();
@@ -1343,9 +1420,13 @@ mod tests {
         let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
         let dot = Dot { id: 2, point, x: 40, y: 20, angle: 0.0 };
         let fit = |x: i32, y: i32| fits(&grid, &HashMap::new(), &dot, &[(x, y, 5), (x, y + 1, 5)]);
-        assert!(fit(15, 6) && fit(5, 6) && fit(15, 3) && fit(5, 3));
-        assert!(!fit(14, 6) && !fit(6, 6) && !fit(14, 3) && !fit(6, 3));
+        assert!(fit(10, 6) && fit(15, 3) && fit(5, 3));
+        assert!(!fit(14, 3) && !fit(6, 3));
         assert!(fit(17, 5) && !fit(16, 5) && fit(3, 5) && !fit(4, 5));
+        // Rows of different lengths, the second or the first past the other.
+        let fit = |first: Span, second: Span| fits(&grid, &HashMap::new(), &dot, &[first, second]);
+        assert!(fit((17, 5, 5), (15, 6, 7)) && !fit((17, 5, 5), (14, 6, 8)));
+        assert!(fit((15, 4, 9), (17, 5, 5)) && !fit((14, 4, 9), (17, 5, 5)));
     }
 
     /// A star too crowded for every dot to find a free cell still leaves the kept legend corner

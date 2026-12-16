@@ -4,7 +4,7 @@ expression: "render(&app, 160, 48)"
 ---
 ╭─┐System┌─────────────────────╮                                                                                                ╭─┐Networks┌───────────────────╮
 │ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  │        450ms #8●⡀                                      ○#468   ●#9 500ms                       │ Net     In  Out Full Blk     │
-│ Freq 1.8 GHz · 4 cores       │     31.0 tor v2 ⠑⢄                                            ⡸ 30.2 ip4 v1                    │ IPv4     2    9    7   2     │
+│ Freq 1.8 GHz · 4 cores       │     31.0 tor v2 ⠑⢄                                            ⡸⠁30.2 ip4 v1                    │ IPv4     2    9    7   2     │
 │ RAM  ■■■■■■■ 3.0/8.0G        │                  ⠈⠦⡀   350ms #16●                            ⢠⠃                                │ IPv6     1    0    0   0     │
 │ Swap ■■■■■■■ 0.0/2.0G        │                    ⠱⢄           ⠈⢇                           ⡎                                 │ onion    3    2    2   0     │
 │ Load 0.84  Temp 52°C         │                     ⠈⢦           ⠘⡄                         ⡜           ⢀●#5 300ms             │ I2P      0    0    0   0     │
@@ -16,7 +16,7 @@ expression: "render(&app, 160, 48)"
 │ Verify  38.41%               │                              ⠑⢄       ⢣                ⢀⠏       ⡠⠃                             │ Out   9 full · 2 block       │
 │ Peers   11 out · 6 in        │                               ⠈⠢⡀     ⠈⢇               ⡜      ⢀⠜                               │ v2    9/17                   │
 │ Mempool – (syncing)          │                                 ⠱⢄     ⠘⡄      ●#1 100ms     ⡠⠃                                │ IPv4 11  onion 5  IPv6 1     │
-│ Diff    135.0 T              │                                  ⠈⠦⡀    ⢱⡀      30.2 ip4 v1 ⠔⠁        ⣀●#13 200ms              │ Top   Satoshi:29.1.0 ×5      │
+│ Diff    135.0 T              │                                  ⠈⠦⡀    ⢱⡀     ⢸30.2 ip4 v1 ⠔⠁        ⣀●#13 200ms              │ Top   Satoshi:29.1.0 ×5      │
 ╰──────────────────────────────╯                150ms #12●⣀         ⠱⡄    ⢣     ⢸     ⡎    ⡠⠎       ⢀⠤⠊                         ╰──────────────────────────────╯
 ╭─┐Initial block download┌─────╮                           ⠙⠤⣀       ⠈⢦   ⠈⡆    ⢸    ⡸    ⡴⠁     ⢀⡠⠖⠁                           ╭─┐Recent events┌───┐6 Events┌─╮
 │                              │                             ⠈⠑⠢⡀      ⠣⡄  ⠘⡄   ⢸   ⢰⠁  ⢠⠎     ⣠⠔⠊                              │ 27s #468 * feeler tor v2     │
