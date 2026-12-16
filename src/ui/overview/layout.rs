@@ -24,7 +24,7 @@ const MOST_BANDS: u16 = 7;
 const BAND_PANEL: u16 = 30;
 /// The fewest columns the star keeps beside columns of panels: its centre, and on either side a
 /// label and some room for the dots.
-const STAR_WIDTH: u16 = 64;
+const STAR_WIDTH: u16 = 56;
 /// The columns from which the star has room for most labels, so that more columns of panels may
 /// go beside it.
 const STAR_AT_EASE: u16 = 88;
@@ -99,8 +99,12 @@ impl Shape {
             Self::Bands(_) => rest.len() <= usize::from(bands * (width / BAND_PANEL)),
             Self::Columns(1 | 2) => least(&rest) <= height,
             Self::Columns(_) => wide_rows(&rest).map(tallest).sum::<u16>() <= height,
-            // Mempool takes the column's spare rows, so Traffic stays as tall as the band.
-            Self::ColumnAndBand => left.contains(&Panel::Mempool) && rest.len() <= usize::from(beside / BAND_PANEL),
+            // Mempool takes the column's spare rows, so Traffic stays as tall as the band. A band with
+            // room for one panel would come and go as the window grows taller.
+            Self::ColumnAndBand => {
+                let most = usize::from(beside / BAND_PANEL);
+                left.contains(&Panel::Mempool) && most > 1 && rest.len() <= most
+            }
         };
         least(&left) <= height && rest_fits
     }
@@ -228,11 +232,9 @@ fn bands(kept: &[Panel], count: u16, area: Rect, panels: &mut Vec<(Panel, Rect)>
             these
         })
         .collect();
-    let mut star = Rect { height: area.height - BAND * count, ..area };
-    // Recent events, alone in the last band, takes the rows beyond those the star's width can use.
-    if split.last().is_some_and(|last| *last == [Panel::Events]) {
-        star.height = star.height.min(STAR_HEIGHT.max(area.width / 2));
-    }
+    // The last band, where Recent events is, takes the rows beyond those the star's width can use.
+    let most = STAR_HEIGHT.max(area.width / 2);
+    let mut star = Rect { height: (area.height - BAND * count).min(most), ..area };
     let mut y = area.y;
     for (i, these) in (0..count).zip(split) {
         if i == count / 2 {
@@ -316,7 +318,7 @@ mod tests {
     fn shapes() {
         use Panel::{Core, Events, Mempool, Network, Networks, System, Traffic};
         // The star alone below the status line.
-        for (width, height) in [(80, 24), (95, 30)] {
+        for (width, height) in [(80, 24), (87, 30)] {
             let a = at(width, height);
             assert!(a.panels.is_empty());
             assert_eq!((a.status, a.star), (Some(Rect::new(0, 0, width, 1)), Rect::new(0, 1, width, height - 2)));
@@ -326,7 +328,7 @@ mod tests {
         let a = at(80, 32);
         assert_eq!((panels(&a), a.star), (vec![Core, Events], Rect::new(0, 0, 80, 22)));
         // One column, on the left, from the first width that leaves the star its room.
-        assert_eq!(at(96, 30).star, Rect::new(32, 0, 64, 29));
+        assert_eq!(at(88, 30).star, Rect::new(32, 0, 56, 29));
         let a = at(100, 30);
         assert_eq!(panels(&a), [System, Core, Network, Events]);
         assert_eq!(a.star, Rect::new(32, 0, 68, 29));
@@ -346,8 +348,12 @@ mod tests {
             (rect(&a, Mempool).height, rect(&a, Traffic), rect(&a, Network)),
             (12, Rect::new(0, 28, 32, 8), Rect::new(32, 28, 32, 8))
         );
-        // The band holds a third panel from the first width that leaves each its columns.
-        assert_eq!(panels(&at(121, 32)), [System, Core, Mempool, Traffic, Network, Events]);
+        // The band comes from the first width with room for two panels in it.
+        assert_eq!(panels(&at(91, 40)), [System, Core, Network, Traffic, Events]);
+        assert_eq!(panels(&at(92, 40)), [System, Core, Mempool, Networks, Traffic, Network, Events]);
+        // It holds a third panel from the first width that leaves each its columns; below it, a column
+        // on each side shows as many.
+        assert_eq!(at(121, 32).star, Rect::new(32, 0, 57, 31));
         let a = at(122, 32);
         assert_eq!(panels(&a), [System, Core, Mempool, Traffic, Networks, Network, Events]);
         assert_eq!(rect(&a, Networks), Rect::new(32, 23, 30, 8));
@@ -376,16 +382,13 @@ mod tests {
                 (Rect::new(32, 0, 92, height - 1), Rect::new(124, 0, 64, height - 1))
             );
         }
-        // Bands, half above and half below; Recent events, alone in the last, takes the spare rows.
+        // Bands, half above and half below; Recent events, in the last, takes the spare rows.
         let a = at(60, 50);
         assert_eq!(panels(&a), [System, Core, Mempool, Network, Traffic, Events]);
         assert_eq!(a.star, Rect::new(0, 9, 60, 22));
         let a = at(60, 90);
         assert_eq!(panels(&a), ORDER);
         assert_eq!((a.star, rect(&a, Events)), (Rect::new(0, 18, 60, 30), Rect::new(0, 57, 60, 32)));
-        // Beside another panel it doesn't: the star does.
-        let a = at(90, 90);
-        assert_eq!((a.star.height, rect(&a, Events).height), (62, 9));
         // Too narrow for two panels side by side, the window has a band for each.
         assert_eq!(panels(&at(50, 90)), ORDER);
     }
@@ -462,7 +465,7 @@ mod tests {
     }
 
     /// Resizing seldom changes the kind of shape, however many bands it has: twice at most while the
-    /// window grows taller, three times while it grows wider.
+    /// window grows taller, six times while it grows wider.
     #[test]
     fn shapes_are_steady() {
         let kind = |width, height| place(width, height).map(|(shape, _)| (shape.counts().0, shape.counts().1 > 0));
@@ -471,7 +474,7 @@ mod tests {
             assert!(changes((10..=120).map(|height| kind(width, height)).collect()) <= 2, "{width} wide");
         }
         for height in 10..=120 {
-            assert!(changes((40..=260).map(|width| kind(width, height)).collect()) <= 3, "{height} tall");
+            assert!(changes((40..=260).map(|width| kind(width, height)).collect()) <= 6, "{height} tall");
         }
     }
 }

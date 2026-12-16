@@ -169,9 +169,19 @@ fn star_dots() {
     let connected = star.points().values().filter(|p| p.gone.is_none()).count();
     let gone = star.points().len() - connected;
     assert!(connected >= 16 && gone >= 1, "{connected} connected, {gone} gone");
-    for (width, height) in
-        [(60, 50), (80, 24), (100, 30), (100, 60), (120, 40), (122, 32), (160, 23), (160, 48), (188, 53), (240, 67)]
-    {
+    for (width, height) in [
+        (60, 50),
+        (80, 24),
+        (88, 30),
+        (100, 30),
+        (100, 60),
+        (120, 40),
+        (122, 32),
+        (160, 23),
+        (160, 48),
+        (188, 53),
+        (240, 67),
+    ] {
         let text = render(&app, width, height);
         let legend = usize::from(text.contains("● full"));
         assert_eq!(text.matches('●').count(), connected + 5 * legend, "{width}x{height}\n{text}");
@@ -628,8 +638,9 @@ fn space_by_content() {
     ];
     for (screen, app, wanted) in &checks {
         for height in [12, 23, 24, 30, 32, 40, 48, 53, 67, 80] {
-            for width in
-                (40..=240).step_by(3).chain([60, 79, 80, 90, 96, 99, 100, 119, 120, 122, 128, 152, 159, 160, 184, 188])
+            for width in (40..=240)
+                .step_by(3)
+                .chain([60, 79, 80, 88, 90, 92, 96, 99, 100, 119, 120, 122, 128, 152, 159, 160, 184, 188])
             {
                 let text = render(app, width, height);
                 for (start, rest) in *wanted {

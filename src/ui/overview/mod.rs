@@ -4,9 +4,10 @@
 //! download's progress while it lasts), Networks, Network, Traffic and Recent events. They go around
 //! the star in one of these shapes:
 //!
-//! - one to three columns 32 wide, the star at least 64 wide beside them: one on the left; one on
+//! - one to three columns 32 wide, the star at least 56 wide beside them: one on the left; one on
 //!   each side; or the right one twice as wide;
-//! - a column on the left and a band below the star, as tall as Traffic beside it;
+//! - a column on the left and a band below the star, as tall as Traffic beside it, where two
+//!   panels fit in it side by side;
 //! - bands 9 rows tall above and below the star, half of them, rounded down, above, each with as
 //!   many panels side by side as 30 columns apiece allow;
 //! - otherwise the star alone, below a line with the mempool (or the download's progress), the
