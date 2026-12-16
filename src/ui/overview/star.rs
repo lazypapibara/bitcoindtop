@@ -6,6 +6,7 @@
 //!   the peer stays; the place is a share of the area, so the corners, which have more room, take
 //!   more dots. Its distance follows the last ping, fastest nearest. A dot that would land on
 //!   another moves aside along its circle.
+//! - The area's first and last rows stay blank but for the legend: no dot, line or label goes there.
 //! - Dots take the connection type's colour, paler for younger connections. A peer gone in the
 //!   last minute is a hollow dot without a line.
 //! - Lines are orange to the peer of the latest block, cyan to peers that sent new transactions
@@ -116,6 +117,11 @@ impl Grid {
     /// Whether (`x`, `y`) is inside.
     fn inside(&self, x: i32, y: i32) -> bool {
         self.index(x, y).is_some()
+    }
+
+    /// Whether a dot or a label may take row `y`: any but the first and the last.
+    fn open_row(&self, y: i32) -> bool {
+        y > 0 && y < self.height - 1
     }
 
     /// Whether (`x`, `y`) is blocked.
@@ -232,8 +238,10 @@ struct Geometry {
     near: f64,
     /// How far the star reaches left and right of the centre.
     reach_x: f64,
-    /// How far it reaches above and below.
-    reach_y: f64,
+    /// How far it reaches above.
+    reach_up: f64,
+    /// How far it reaches below.
+    reach_down: f64,
     /// The legend's box with a cell around it, as left, right, top and bottom, when the star's
     /// edge goes round it.
     legend: Option<[f64; 4]>,
@@ -244,7 +252,7 @@ struct Geometry {
 fn reach(at: Geometry, angle: f64) -> f64 {
     let (dx, dy) = (angle.sin(), -angle.cos());
     let edge = |half: f64, d: f64| if d.abs() < 1e-9 { f64::INFINITY } else { half / d.abs() };
-    let mut reach = edge(at.reach_x, dx).min(edge(at.reach_y, dy));
+    let mut reach = edge(at.reach_x, dx).min(edge(if dy < 0.0 { at.reach_up } else { at.reach_down }, dy));
     if let Some(legend) = at.legend {
         reach = reach.min(enters(at, legend, dx, dy) - 1.5);
     }
@@ -302,7 +310,10 @@ fn outline(width: u16, height: u16, at: Geometry) -> (Geometry, Vec<f64>, Option
     let near = at.near;
     let open = Geometry {
         reach_x: (f64::from(width) / 2.0 - 13.0).max(near + 2.0),
-        reach_y: (f64::from(height) - 2.2).max(near + 2.0),
+        // To the second row and the last but one, a little inside them. The centre panel can sit half
+        // a row off the middle, so the two differ.
+        reach_up: (at.y - 2.2).max(near + 2.0),
+        reach_down: (f64::from(height) * 2.0 - at.y - 2.2).max(near + 2.0),
         legend: None,
         ..at
     };
@@ -446,7 +457,8 @@ fn lay_out(overview: &crate::collector::Overview, key: LayoutKey) -> Layout {
         half_width: f64::from(centre_width) / 2.0,
         near,
         reach_x: near,
-        reach_y: near,
+        reach_up: near,
+        reach_down: near,
         legend: None,
     };
     let (geometry, sums, kept_legend) = outline(width, height, centre);
@@ -625,8 +637,9 @@ fn centre_lines(ctx: &Ctx<'_>) -> Vec<(String, Style)> {
 
 /// The dots, in id order: each at the angle before which its share of the area `sums` lies, and
 /// its share of the way to the edge there, moved aside along its circle while the cell or one
-/// beside it is taken. Dots that fall outside, or in the cells `keep_clear`, are left out: a star
-/// too crowded for a dot to find a free cell would otherwise put it there anyway.
+/// beside it is taken, or its row is to stay blank. Dots that still fall outside, in a blank row or
+/// in the cells `keep_clear` are left out: a star too crowded for a dot to find a free cell would
+/// otherwise put it there anyway.
 fn place_dots(
     grid: &mut Grid,
     points: &BTreeMap<u64, Point>,
@@ -642,7 +655,10 @@ fn place_dots(
         let (x, y) = loop {
             let x = floor(at.x + radius * angle.sin());
             let y = floor((at.y - radius * angle.cos()) / 2.0);
-            let taken = grid.is_blocked(x, y) || grid.is_blocked(x - 1, y) || grid.is_blocked(x + 1, y);
+            let taken = (grid.inside(x, y) && !grid.open_row(y))
+                || grid.is_blocked(x, y)
+                || grid.is_blocked(x - 1, y)
+                || grid.is_blocked(x + 1, y);
             if !taken || tries > NUDGES {
                 break (x, y);
             }
@@ -656,7 +672,7 @@ fn place_dots(
         let kept = keep_clear.is_some_and(|(left, top, width, height)| {
             (left..left + width).contains(&x) && (top..top + height).contains(&y)
         });
-        if !grid.inside(x, y) || kept {
+        if !grid.inside(x, y) || !grid.open_row(y) || kept {
             continue;
         }
         grid.block(x, y, 1, 1);
@@ -926,7 +942,7 @@ fn ping_segments(peer: &PeerInfo, tip: Option<u64>) -> Vec<Segment> {
     segments
 }
 
-/// Whether `rows` can be `dot`'s label: inside the star, two blank cells from another label on the
+/// Whether `rows` can be `dot`'s label: inside the star's open rows, two blank cells from another label on the
 /// row, a cell from any other dot, over no blocked cell or the peer's own line, and with the rows
 /// above and below free of other labels when it has more than one line.
 fn fits(grid: &Grid, own_lines: &HashMap<u64, Vec<usize>>, dot: &Dot, rows: &[Row]) -> bool {
@@ -934,7 +950,7 @@ fn fits(grid: &Grid, own_lines: &HashMap<u64, Vec<usize>>, dot: &Dot, rows: &[Ro
     let several = rows.len() > 1;
     rows.iter().all(|row| {
         let len = row.len();
-        if row.x < 0 || row.x + len > grid.width || row.y < 0 || row.y >= grid.height {
+        if row.x < 0 || row.x + len > grid.width || !grid.open_row(row.y) {
             return false;
         }
         (-2..=len + 1).all(|i| {
@@ -1038,8 +1054,7 @@ mod tests {
     /// its colour doesn't spill onto the faint line; elsewhere the faint line keeps all its dots.
     #[test]
     fn shared_cells_show_the_strongest_line() {
-        let at =
-            Geometry { x: 60.0, y: 40.0, half_width: 10.0, near: 15.0, reach_x: 35.0, reach_y: 35.0, legend: None };
+        let at = Geometry { half_width: 10.0, near: 15.0, ..centred(35.0, 35.0, None) };
         let sums = area(at);
         let points: BTreeMap<u64, Point> = [(1, 0.100), (2, 0.104)]
             .into_iter()
@@ -1068,7 +1083,16 @@ mod tests {
 
     /// A geometry with the centre at (60, 40) and the nearest circle at 10.
     fn centred(reach_x: f64, reach_y: f64, legend: Option<[f64; 4]>) -> Geometry {
-        Geometry { x: 60.0, y: 40.0, half_width: 8.0, near: 10.0, reach_x, reach_y, legend }
+        Geometry {
+            x: 60.0,
+            y: 40.0,
+            half_width: 8.0,
+            near: 10.0,
+            reach_x,
+            reach_up: reach_y,
+            reach_down: reach_y,
+            legend,
+        }
     }
 
     /// A dot may go as far as the edge: across and up to the sides, to the corner on the diagonal;
@@ -1133,6 +1157,45 @@ mod tests {
         }
     }
 
+    /// The first and last rows hold nothing but the legend, whether the height is odd or even and
+    /// whether the star is large or small.
+    #[test]
+    fn first_and_last_rows_stay_blank() {
+        let app = app();
+        for (width, height) in [(64, 12), (64, 22), (64, 23), (88, 39), (88, 40), (120, 52), (200, 61)] {
+            let buffer = star(&app, width, height, Symbols::Braille);
+            let layout = app.view.star.borrow();
+            let layout = layout.as_ref().unwrap();
+            assert!(!layout.dots.is_empty());
+            let legend = layout.legend.unwrap_or_default();
+            for y in [0, i32::from(height) - 1] {
+                for x in 0..i32::from(width) {
+                    let in_legend =
+                        x >= legend.0 && x < legend.0 + legend.2 && y >= legend.1 && y < legend.1 + legend.3;
+                    let cell = &buffer[(u16::try_from(x).unwrap(), u16::try_from(y).unwrap())];
+                    assert!(in_legend || cell.symbol() == " ", "{:?} at ({x}, {y}) of {width}x{height}", cell.symbol());
+                }
+            }
+        }
+    }
+
+    /// A label may touch the legend's border, from above and from the side, and not cover it; it may
+    /// take the second row and the last but one, not the first or the last.
+    #[test]
+    fn labels_run_up_to_the_legend_and_the_blank_rows() {
+        let mut grid = Grid::new(88, 39);
+        grid.block(0, 34, 36, 5);
+        let point = Point { around: 0.0, distance: 1.0, kind: Kind::Inbound, since: 0, gone: None };
+        let dot = Dot { id: 1, point, x: 60, y: 20, angle: 0.0 };
+        let fit = |x: i32, y: i32| {
+            fits(&grid, &HashMap::new(), &dot, &[Row { x, y, segments: vec![("#1234".to_owned(), Ink::Dot)] }])
+        };
+        assert!(fit(10, 33) && fit(36, 35));
+        assert!(!fit(10, 34) && !fit(35, 35));
+        assert!(fit(50, 1) && fit(50, 37));
+        assert!(!fit(50, 0) && !fit(50, 38));
+    }
+
     /// A star too crowded for every dot to find a free cell still leaves the kept legend corner
     /// alone: a dot that would land in it is left out.
     #[test]
@@ -1146,7 +1209,8 @@ mod tests {
             half_width: f64::from(centre_width) / 2.0,
             near: 11.5,
             reach_x: 0.0,
-            reach_y: 0.0,
+            reach_up: 0.0,
+            reach_down: 0.0,
             legend: None,
         };
         let (at, sums, corner) = outline(88, 39, centre);
@@ -1167,6 +1231,29 @@ mod tests {
             .filter(|&(i, j)| i >= x && i < x + width && j >= y && j < y + height)
             .collect();
         assert!(inside.is_empty(), "dots in the legend: {inside:?}");
+        assert!(dots.iter().all(|dot| dot.y > 0 && dot.y < 38), "a dot in the first or the last row");
+    }
+
+    /// Straight up and straight down, the star reaches the second row and the last but one, with the
+    /// centre in the middle of an odd height and half a row below the middle of an even one.
+    #[test]
+    fn reach_ends_a_row_short_of_the_area() {
+        for (height, y) in [(39, 39.0), (40, 41.0)] {
+            let at = outline(88, height, Geometry { x: 44.0, y, ..centred(0.0, 0.0, None) }).0;
+            let row = |angle: f64| floor((at.y - reach(at, angle) * angle.cos()) / 2.0);
+            assert_eq!((row(0.0), row(std::f64::consts::PI)), (1, i32::from(height) - 2));
+        }
+    }
+
+    /// A dot that would land in the last row moves aside to the row above rather than being left out.
+    #[test]
+    fn dots_move_off_the_last_row() {
+        let at = centred(50.0, 38.5, None);
+        let sums = area(at);
+        let point = Point { around: 0.5, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
+        let mut grid = Grid::new(120, 40);
+        let dots = place_dots(&mut grid, &BTreeMap::from([(1, point)]), at, &sums, None);
+        assert_eq!(dots.iter().map(|dot| dot.y).collect::<Vec<_>>(), [38]);
     }
 
     /// The layout is kept while what it depends on stays the same, and laid out again when any of

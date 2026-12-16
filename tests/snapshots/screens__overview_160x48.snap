@@ -2,7 +2,7 @@
 source: tests/screens.rs
 expression: "render(&app, width, height)"
 ---
-╭─┐System┌─────────────────────╮              out 450ms                                                                         ╭─┐Networks┌───────────────────╮
+╭─┐System┌─────────────────────╮                                                                                                ╭─┐Networks┌───────────────────╮
 │ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  │              #8●⡀                                      ○#468   ●#9                             │ Net     In  Out Full Blk     │
 │ Freq 1.8 GHz · 4 cores       │                 ⠑⢄           in 350ms                         ⡸ out 500ms                      │ IPv4     2    9    7   2     │
 │ RAM  ■■■■■■■ 3.0/8.0G        │                  ⠈⠦⡀         #16●                            ⢠⠃ 30.2 ip4 v1                    │ IPv6     1    0    0   0     │

@@ -2,8 +2,8 @@
 source: tests/screens.rs
 expression: "render(&app, width, height)"
 ---
-            out 450ms                        out 500ms              ╭─┐System┌─────────────────────╮
-            #8●⡀      in 350ms     #468○    ●#9                     │ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  │
+                                                                    ╭─┐System┌─────────────────────╮
+            #8●⡀      in 350ms     #468○    ●#9     30.2 ip4 v1     │ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  │
                ⠑⢄     #16●                 ⡸⠁       out 300ms       │ Freq 1.8 GHz · 4 cores       │
                 ⠈⠲⡀      ⠈⢇               ⢠⠃      ⢀●#5              │ RAM  ■■■■■■■ 3.0/8.0G        │
                   ⠙⢄      ⠘⡄             ⢀⠎      ⡠⠊  ⢀●#466         │ Swap ■■■■■■■ 0.0/2.0G        │
@@ -26,9 +26,9 @@ expression: "render(&app, width, height)"
               in 250ms ⢀⠎   ⢠⠃    ⢸    ⠘⡄   ⠘⣄                      │ IPv4 11  onion 5  IPv6 1     │
                       ⡰⠁   ⢠⠃     ⢸     ⢱ in 150ms                  │ Top   Satoshi:29.1.0 ×5      │
                     ⢠⠜    ⢀⡎    #2●      ●#12  ⠑⢄                   ╰──────────────────────────────╯
-                   ⡠⠃  #13●     out 150ms       ⠈⠢⡀                 ╭─┐Recent events┌───┐6 Events┌─╮
-                 ⢀⠖⠁            29.1 ip4 v2       ⠑⢄                │ 27s #468 * feeler tor v2     │
+                   ⡠⠃  #13●     out 150ms       ⠈⠢⡀  29.1 ip4 v2    ╭─┐Recent events┌───┐6 Events┌─╮
+                 ⢀⠖⠁            29.1 ip4 v2       ⠑⢄ out 350ms      │ 27s #468 * feeler tor v2     │
                 ⡠⠊                                 ⠈●#6             │ 59s #468 * feeler tor v2     │
-             #7●⠁                                    out 350ms      │  1m #462 * in ip6 v2         │
-             out 400ms -2                            29.1 ip4 v2    ╰──────────────────────────────╯
+             #7●⠁                                                   │  1m #462 * in ip6 v2         │
+                                                                    ╰──────────────────────────────╯
   1Ovw   2Peers   3Mem   4Blk   5Node   6Evt                     $69,559 · 31.0.0 · -2.0s+ · ▲2 · ?

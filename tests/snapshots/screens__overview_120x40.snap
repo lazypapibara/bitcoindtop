@@ -2,7 +2,7 @@
 source: tests/screens.rs
 expression: "render(&app, width, height)"
 ---
-              out 450ms                                                                 ╭─┐System┌─────────────────────╮
+                                                                                        ╭─┐System┌─────────────────────╮
               #8●⡀                                 ○#468  ●#9                           │ CPU  12%  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  │
                  ⠑⢄         in 350ms                     ⡸ out 500ms                    │ Freq 1.8 GHz · 4 cores       │
                   ⠈⠲⡀       #16●                        ⢠⠃                              │ RAM  ■■■■■■■ 3.0/8.0G        │
