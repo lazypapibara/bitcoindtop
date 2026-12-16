@@ -4,10 +4,10 @@
 //! the centre to the star's edge.
 //!
 //! - **Round**: a peer seen for the first time takes the middle of the widest gap between the
-//!   places already taken, disconnected peers' included, and keeps it while it stays. Of equal
-//!   gaps it takes one far from the last filled, so a few newcomers don't crowd one side. Peers found
-//!   together take theirs in id order. So a dot never moves round the star, and new ones spread
-//!   out where there is most room.
+//!   places already taken, disconnected peers' included, and keeps it while it stays. It takes
+//!   equal gaps in an order that jumps from side to side, so a few newcomers don't crowd one.
+//!   Peers found together take theirs in id order. So a dot never moves round the star, and new
+//!   ones spread out where there is most room.
 //! - **Distance**: the connected peers ranked by their last ping, fastest nearest, those not pinged
 //!   yet last; the square root of the rank spreads them evenly over the star's area.
 //! - **Disconnected peers** keep their place for a minute from the last reading that found them
@@ -122,7 +122,6 @@ impl Star {
 
     /// Takes a new reading, `current`, made `unix` seconds since 1970, after `previous`.
     pub fn update(&mut self, previous: &[PeerInfo], current: &[PeerInfo], unix: u64) {
-        self.generation = GENERATIONS.fetch_add(1, AtomicOrdering::Relaxed).wrapping_add(1);
         // A restarted node keeps none of its connections: one still there, same id and connection
         // time, means the node ran on.
         let continues = current.iter().any(|p| self.points.get(&p.id).is_some_and(|point| point.since == p.conntime));
@@ -134,6 +133,7 @@ impl Star {
         if restarted {
             *self = Self::default();
         }
+        self.generation = GENERATIONS.fetch_add(1, AtomicOrdering::Relaxed).wrapping_add(1);
         let before: BTreeMap<u64, u64> =
             if restarted { BTreeMap::new() } else { previous.iter().map(|p| (p.id, p.last_transaction)).collect() };
         self.sent_tx = current
@@ -348,6 +348,11 @@ mod tests {
         assert!(first != 0 && other.generation() != first);
         one.update(&peers, &peers, 5000);
         assert!(one.generation() != first && one.generation() != other.generation());
+        // Also when the star starts again after the node did.
+        let before = one.generation();
+        one.update(&peers, &[peer(0, "inbound", Some(0.1), 0, 0)], 5010);
+        assert_eq!(one.points().keys().copied().collect::<Vec<_>>(), [0]);
+        assert!(one.generation() > before);
     }
 
     /// Distance follows the ping, unknown pings last.
