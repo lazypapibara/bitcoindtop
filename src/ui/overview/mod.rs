@@ -1,20 +1,21 @@
 //! The overview: the peers as a star around the node, with panels beside it where there is room.
 //!
 //! The panels keep one order at every size: System, Bitcoin Core, Mempool (the initial block
-//! download's progress while it lasts), Networks, Network, Traffic and Recent events. The last two
-//! take the spare rows, so they come last, at the bottom of their column or band. Room is found
-//! this way:
+//! download's progress while it lasts), Networks, Network, Traffic and Recent events. They go around
+//! the star in one of these shapes:
 //!
-//! - columns 32 wide beside the star, up to three, while the star keeps at least 56 columns and
-//!   twice its rows: one on the right; then one on each side, the other panels split between them
-//!   in order, with Traffic at the bottom left and Recent events at the bottom right; then all but
-//!   Recent events on the left, and Recent events alone on the right, twice as wide;
-//! - otherwise, in a window tall for its width, bands 9 rows tall above and below the star, up to
-//!   four, each with as many panels side by side as 30 columns apiece allow. The order is split
-//!   evenly over the bands from the top, and half of them, rounded down, go above. The star takes
-//!   the rows its width can use, and the last band the rest;
+//! - one to three columns 32 wide, the star at least 64 wide beside them: one on the left; one on
+//!   each side; or the right one twice as wide;
+//! - a column on the left and a band below the star, as tall as Traffic beside it;
+//! - bands 9 rows tall above and below the star, half of them, rounded down, above, each with as
+//!   many panels side by side as 30 columns apiece allow;
 //! - otherwise the star alone, below a line with the mempool (or the download's progress), the
 //!   traffic and the CPU.
+//!
+//! The shape with room for the most panels is taken, so a larger window never shows fewer of them.
+//! With panels on both sides of the star, or in a column and a band, the left column is filled
+//! first, down to Traffic at its bottom, and the others go to the right, or below, up to Recent
+//! events. The spare rows go to the panels with a list or a graph.
 //!
 //! Panels that don't fit leave in this order: Networks, Mempool, Traffic, Network, System, Bitcoin
 //! Core. An error of the last quarter of an hour shows as a banner above everything.
@@ -68,14 +69,10 @@ impl Panel {
         match self {
             Self::System | Self::Core | Self::Networks | Self::Network => 8,
             Self::Mempool => 7,
-            Self::Traffic => 5,
+            // A row of graph each way, between its two captions.
+            Self::Traffic => 6,
             Self::Events => 4,
         }
-    }
-
-    /// Whether it has a graph or a list that takes spare rows.
-    fn grows(self) -> bool {
-        matches!(self, Self::Traffic | Self::Events)
     }
 
     /// Its title and accent, for the panels drawn from their lines.
@@ -106,7 +103,7 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, symbols
         }
         _ => area,
     };
-    let areas = layout::areas(area);
+    let areas = layout::areas(area, syncing);
     for &(panel, rect) in &areas.panels {
         panels::draw_panel(frame, rect, &ctx, panel, syncing);
     }

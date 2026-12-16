@@ -10,7 +10,7 @@ use crate::model::fees::FEE_BANDS;
 use crate::model::history::{History, peak};
 use crate::ui::app::{Screen, WidthKey};
 use crate::ui::common::{
-    Builds, Ctx, FRAME, NODE_TRAFFIC, dot, estimate_lines, fee_legend, fg, gib, kv, l, network_color, network_name,
+    Builds, Ctx, FRAME, NODE_TRAFFIC, dot, estimate_lines, fg, gib, kept_width, kv, l, network_color, network_name,
     none, points, put, ranged, share, si, steady_natural, stretch, v, whole,
 };
 use crate::ui::term::color::TermColor;
@@ -31,26 +31,31 @@ pub(super) fn draw_panel(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, panel
             let block = widgets::panel(title, accent, &ctx.styles, ctx.symbols);
             let inner = block.inner(area);
             let (width, rows) = (usize::from(inner.width), usize::from(inner.height));
-            // Measured up to well past the panel's width, so a full form wider than it shows as such.
             let key = WidthKey { screen: Screen::Overview, panel: panel as u8, full: true };
-            let builds = Builds::new(|inner| lines(ctx, panel, inner, true, rows, syncing));
-            let natural = steady_natural(ctx, key, FRAME, MEASURE_UP_TO, |inner| builds.at(inner));
-            // The full form where it fits across and down, the one measured if it was built at
-            // this width, as it is while the panel keeps its width; the short one otherwise.
-            let full = (natural <= area.width).then(|| builds.into_lines(width)).filter(|built| built.len() <= rows);
-            put(frame, area, block, full.unwrap_or_else(|| lines(ctx, panel, width, false, rows, syncing)));
+            // The width kept only grows: once past the panel's, the full form needs no measuring.
+            let may_fit = matches!(panel, Panel::System | Panel::Core | Panel::Network)
+                && kept_width(ctx, key).is_none_or(|kept| kept <= area.width);
+            let full = may_fit.then(|| {
+                // Measured up to well past the panel's width, so a full form wider than it shows as such.
+                let builds = Builds::new(|inner| lines(ctx, panel, inner, true, rows, syncing));
+                let natural = steady_natural(ctx, key, FRAME, MEASURE_UP_TO, |inner| builds.at(inner));
+                // The full form where it fits across and down; the short one otherwise.
+                (natural <= area.width).then(|| builds.into_lines(width)).filter(|built| built.len() <= rows)
+            });
+            put(frame, area, block, full.flatten().unwrap_or_else(|| lines(ctx, panel, width, false, rows, syncing)));
         }
     }
 }
 
-/// `panel`'s lines in `inner` columns and `rows` rows, in its full form or its short one.
+/// `panel`'s lines in `inner` columns and `rows` rows, in its full form or its short one; Networks
+/// and Mempool have only one.
 fn lines(ctx: &Ctx<'_>, panel: Panel, inner: usize, full: bool, rows: usize, syncing: bool) -> Vec<Line<'static>> {
     match panel {
         Panel::System => system(ctx, inner, full),
         Panel::Core => core(ctx, full, syncing),
         Panel::Network => network(ctx, inner, full),
         Panel::Networks => crate::ui::node::networks_lines(ctx, inner),
-        Panel::Mempool => mempool_lines(ctx, inner, rows, full),
+        Panel::Mempool => mempool_lines(ctx, inner, rows),
         Panel::Traffic | Panel::Events => Vec::new(),
     }
 }
@@ -86,7 +91,7 @@ pub(super) fn status_line(ctx: &Ctx<'_>) -> Line<'static> {
             dot(ctx),
         ]);
     }
-    spans.extend(rates_line(ctx, " "));
+    spans.extend(rates_line(ctx, " ", " "));
     if let Some((total, _)) = ctx.app.system.as_ref().and_then(|s| s.cpu.as_ref()) {
         spans.extend([dot(ctx), l(ctx, "CPU "), v(format!("{:.0}%", total * 100.0))]);
     }
@@ -247,36 +252,39 @@ fn core(ctx: &Ctx<'_>, wide: bool, syncing: bool) -> Vec<Line<'static>> {
     lines
 }
 
-/// The download and upload rates as one line.
-fn rates_line(ctx: &Ctx<'_>, gap: &str) -> Vec<Span<'static>> {
-    let traffic = ctx.app.histories.rates();
-    let (down, up) = traffic.map_or(("–".to_owned(), "–".to_owned()), |(d, u)| (format::rate(d), format::rate(u)));
+/// The received and the sent amounts, each after its arrow and `space`, with `gap` between them.
+fn down_up(ctx: &Ctx<'_>, down: String, up: String, space: &str, gap: &str) -> Vec<Span<'static>> {
     vec![
-        Span::styled("↓ ", fg(ctx.theme.download)),
+        Span::styled(format!("↓{space}"), fg(ctx.theme.download)),
         v(format!("{down}{gap}")),
-        Span::styled("↑ ", fg(ctx.theme.upload)),
+        Span::styled(format!("↑{space}"), fg(ctx.theme.upload)),
         v(up),
     ]
+}
+
+/// The download and upload rates as one line.
+fn rates_line(ctx: &Ctx<'_>, space: &str, gap: &str) -> Vec<Span<'static>> {
+    let traffic = ctx.app.histories.rates();
+    let (down, up) = traffic.map_or(("–".to_owned(), "–".to_owned()), |(d, u)| (format::rate(d), format::rate(u)));
+    down_up(ctx, down, up, space, gap)
 }
 
 /// Network: rates, totals, outbound types, v2, networks, top client; tighter in its short form.
 fn network(ctx: &Ctx<'_>, inner: usize, full: bool) -> Vec<Line<'static>> {
     let overview = ctx.app.overview.as_deref();
-    let gap = if full { "   " } else { " " };
-    let mut lines = vec![Line::from(rates_line(ctx, if full { "    " } else { " " }))];
+    // The first that fits: long amounts in a narrow panel leave no room for the space after the arrows.
+    let first = |forms: [Line<'static>; 3]| {
+        let [widest, tighter, tightest] = forms;
+        [widest, tighter].into_iter().find(|line| line.width() <= inner).unwrap_or(tightest)
+    };
+    let rates = |space| Line::from(rates_line(ctx, space, if full { "    " } else { " " }));
+    let mut lines = vec![first([rates(" "), rates(""), rates("")])];
     if let Some(t) = overview.and_then(|o| o.traffic) {
-        lines.push(kv(
-            ctx,
-            "Total",
-            6,
-            vec![
-                Span::styled("↓ ", fg(ctx.theme.download)),
-                v(format::bytes(t.received as f64, 1)),
-                v(gap),
-                Span::styled("↑ ", fg(ctx.theme.upload)),
-                v(format::bytes(t.sent as f64, 1)),
-            ],
-        ));
+        let total = |space, decimals| {
+            let (down, up) = (format::bytes(t.received as f64, decimals), format::bytes(t.sent as f64, decimals));
+            kv(ctx, "Total", 6, down_up(ctx, down, up, space, if full { "   " } else { " " }))
+        };
+        lines.push(first([total(" ", 1), total("", 1), total("", 0)]));
     }
     if let Some(p) = overview.and_then(|o| o.peers.as_ref()) {
         lines.push(kv(ctx, "Out", 6, outbound(ctx, &p.outbound_types, inner.saturating_sub(6))));
@@ -337,26 +345,18 @@ fn outbound(ctx: &Ctx<'_>, types: &[(String, u32)], room: usize) -> Vec<Span<'st
     spans
 }
 
-/// The mempool's fee bands as small bars, or one stacked bar in the wide layout.
-fn band_spans(ctx: &Ctx<'_>, wide_width: Option<usize>) -> Vec<Span<'static>> {
+/// The mempool's fee bands as small bars.
+fn band_spans(ctx: &Ctx<'_>) -> Vec<Span<'static>> {
     let bands = ctx.app.overview.as_ref().map_or([0; FEE_BANDS.len()], |o| o.projection.bands);
+    let top = bands.iter().copied().max().unwrap_or(0);
     let colors = FEE_BANDS.map(|bound| ctx.theme.fee_rate(bound as f64));
-    match wide_width {
-        Some(width) => {
-            let parts: Vec<(f64, TermColor)> = bands.iter().zip(colors).map(|(&vb, c)| (vb as f64, c)).collect();
-            widgets::stacked_bar(&parts, width)
-        }
-        None => {
-            let top = bands.iter().copied().max().unwrap_or(0);
-            let values: Vec<(f64, TermColor)> = bands.iter().zip(colors).map(|(&vb, c)| (share(vb, top), c)).collect();
-            widgets::sparkline(&values, ctx.symbols)
-        }
-    }
+    let values: Vec<(f64, TermColor)> = bands.iter().zip(colors).map(|(&vb, c)| (share(vb, top), c)).collect();
+    widgets::sparkline(&values, ctx.symbols)
 }
 
-/// The mempool's lines in `inner` columns and `rows` rows; the narrower form uses spare rows for
-/// the minimum fee and the session's history.
-fn mempool_lines(ctx: &Ctx<'_>, inner: usize, rows: usize, wide: bool) -> Vec<Line<'static>> {
+/// The mempool's lines in `inner` columns and `rows` rows; spare rows show the minimum fee and the
+/// session's history.
+fn mempool_lines(ctx: &Ctx<'_>, inner: usize, rows: usize) -> Vec<Line<'static>> {
     let Some(m) = ctx.app.overview.as_ref().and_then(|o| o.mempool.as_ref()) else {
         return vec![Line::styled("Waiting for the node…", ctx.styles.faint)];
     };
@@ -370,82 +370,54 @@ fn mempool_lines(ctx: &Ctx<'_>, inner: usize, rows: usize, wide: bool) -> Vec<Li
         l(ctx, " MvB"),
     ];
     let usage = share(m.usage, m.maxmempool);
-    if wide {
-        size.extend([dot(ctx), l(ctx, "fees "), v(format!("{:.3}", m.total_fee)), l(ctx, " BTC")]);
-        lines.push(Line::from(size));
-        let numbers = format!(" {} / {} MB", mb(m.usage), mb(m.maxmempool));
-        let mut spans = widgets::meter(
-            usage,
-            inner.saturating_sub(8 + numbers.chars().count()),
-            &ctx.theme.usage,
-            ctx.theme.faint,
-            ctx.symbols,
-        );
-        spans.push(v(numbers));
-        lines.push(kv(ctx, "Usage", 8, spans));
+    // A column beside the star has room for the size or the usage in MB, not both; the meter
+    // below shows the usage anyway.
+    let narrow = inner < 32;
+    if !narrow {
+        size.extend([dot(ctx), v(format!("{}/{}", mb(m.usage), mb(m.maxmempool))), l(ctx, " MB")]);
+    }
+    lines.push(Line::from(size));
+    let mut spans =
+        widgets::meter(usage, inner.saturating_sub(6).min(30), &ctx.theme.usage, ctx.theme.faint, ctx.symbols);
+    spans.push(v(format!(" {:.0}%", usage * 100.0)));
+    lines.push(Line::from(spans));
+    let mut fees = estimate_lines(ctx, "Fees", 5);
+    if narrow {
+        for line in &mut fees {
+            if line.spans.last().is_some_and(|span| span.content == " sat/vB") {
+                line.spans.pop();
+            }
+        }
+    }
+    lines.extend(fees);
+    let mut bands = vec![l(ctx, "Bands "), l(ctx, "<2 ")];
+    bands.extend(band_spans(ctx));
+    bands.push(l(ctx, " 1000+"));
+    lines.push(Line::from(bands));
+    // Spare rows: the minimum fee, then the session's history of the mempool's size, as
+    // the traffic graph beside it uses its own.
+    if rows > lines.len() {
         let full = m.mempoolminfee > m.minrelaytxfee;
         let state =
             if full { Span::styled("full", ctx.styles.warning) } else { Span::styled("not full", ctx.styles.good) };
-        lines.push(kv(
-            ctx,
-            "Min fee",
-            8,
-            vec![v(format!("{:.2}", m.mempoolminfee * 1e5)), l(ctx, " sat/vB"), dot(ctx), state],
-        ));
-        lines.extend(estimate_lines(ctx, "Fee est", 8));
-        lines.push(Line::raw(""));
-        lines.push(Line::from(band_spans(ctx, Some(inner))));
-        lines.push(fee_legend(ctx));
-    } else {
-        // A column beside the star has room for the size or the usage in MB, not both; the meter
-        // below shows the usage anyway.
-        let narrow = inner < 32;
-        if !narrow {
-            size.extend([dot(ctx), v(format!("{}/{}", mb(m.usage), mb(m.maxmempool))), l(ctx, " MB")]);
+        let min_fee = Line::from(vec![
+            l(ctx, "Min fee "),
+            v(format!("{:.2}", m.mempoolminfee * 1e5)),
+            l(ctx, " sat/vB"),
+            dot(ctx),
+            state,
+        ]);
+        // After the size and the usage meter, where it fits whole.
+        if min_fee.width() <= inner {
+            let rest = lines.split_off(2.min(lines.len()));
+            lines.push(min_fee);
+            lines.extend(rest);
         }
-        lines.push(Line::from(size));
-        let mut spans =
-            widgets::meter(usage, inner.saturating_sub(6).min(30), &ctx.theme.usage, ctx.theme.faint, ctx.symbols);
-        spans.push(v(format!(" {:.0}%", usage * 100.0)));
-        lines.push(Line::from(spans));
-        let mut fees = estimate_lines(ctx, "Fees", 5);
-        if narrow {
-            for line in &mut fees {
-                if line.spans.last().is_some_and(|span| span.content == " sat/vB") {
-                    line.spans.pop();
-                }
-            }
-        }
-        lines.extend(fees);
-        let mut bands = vec![l(ctx, "Bands "), l(ctx, "<2 ")];
-        bands.extend(band_spans(ctx, None));
-        bands.push(l(ctx, " 1000+"));
-        lines.push(Line::from(bands));
-        // Spare rows: the minimum fee, then the session's history of the mempool's size, as
-        // the traffic graph beside it uses its own.
-        if rows > lines.len() {
-            let full = m.mempoolminfee > m.minrelaytxfee;
-            let state =
-                if full { Span::styled("full", ctx.styles.warning) } else { Span::styled("not full", ctx.styles.good) };
-            let min_fee = Line::from(vec![
-                l(ctx, "Min fee "),
-                v(format!("{:.2}", m.mempoolminfee * 1e5)),
-                l(ctx, " sat/vB"),
-                dot(ctx),
-                state,
-            ]);
-            // After the size and the usage meter, where it fits whole.
-            if min_fee.width() <= inner {
-                let rest = lines.split_off(2.min(lines.len()));
-                lines.push(min_fee);
-                lines.extend(rest);
-            }
-        }
-        if let Some(history) = ctx.app.overview.as_ref().map(|_| &ctx.app.histories.mempool_txs)
-            && rows >= lines.len() + 4
-        {
-            lines.extend(mempool_graph(ctx, history, inner, rows - lines.len()));
-        }
+    }
+    if let Some(history) = ctx.app.overview.as_ref().map(|_| &ctx.app.histories.mempool_txs)
+        && rows >= lines.len() + 4
+    {
+        lines.extend(mempool_graph(ctx, history, inner, rows - lines.len()));
     }
     lines
 }
@@ -469,7 +441,11 @@ fn mempool_graph(ctx: &Ctx<'_>, history: &History, width: usize, rows: usize) ->
     } else {
         v(format!("{}–{}", format::count(whole(low)), format::count(whole(high))))
     };
-    lines.push(Line::from(vec![l(ctx, "Txs "), range, l(ctx, format!(", last {span}"))]));
+    // The most of it that fits: long ranges, in millions of transactions, leave no room for the words.
+    let caption = [("Txs ", ", last "), ("Txs ", ", "), ("", ", ")]
+        .into_iter()
+        .map(|(label, before)| Line::from(vec![l(ctx, label), range.clone(), l(ctx, format!("{before}{span}"))]));
+    lines.extend(caption.into_iter().find(|caption| caption.width() <= width));
     lines
 }
 
@@ -487,7 +463,7 @@ pub(super) fn last_block_age(ctx: &Ctx<'_>, seconds: f64) -> String {
 /// The traffic's history, download above upload (wide layout).
 fn traffic_history(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     let overview = ctx.app.overview.as_deref();
-    let width = usize::from(area.width.saturating_sub(2));
+    let width = usize::from(area.width.saturating_sub(FRAME));
     let series = overview.map(|_| {
         (points(ctx, &ctx.app.histories.download, 1, width * 2), points(ctx, &ctx.app.histories.upload, 1, width * 2))
     });
@@ -525,80 +501,31 @@ fn traffic_history(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// The initial block download (7a): progress, speed, time left.
+/// The initial block download: its progress, the blocks to go, then, as far as there are rows, its
+/// speed, the time left, the last block's date and the space the chain takes.
 fn download(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>) {
-    // The tip's date and the time left count seconds.
-    ctx.app.view.ticking.set(true);
     let block = widgets::panel("Initial block download", ctx.theme.accent.chain, &ctx.styles, ctx.symbols);
-    let inner = usize::from(block.inner(area).width);
     let overview = ctx.app.overview.as_deref();
     let Some(chain) = overview.and_then(|o| o.chain.as_ref()) else {
         put(frame, area, block, Vec::new());
         return;
     };
     let progress = chain.verificationprogress.clamp(0.0, 1.0);
-    let mut meter = widgets::meter(progress, inner.saturating_sub(9), &ctx.theme.usage, ctx.theme.faint, ctx.symbols);
+    let room = usize::from(block.inner(area).width).saturating_sub(9);
+    let mut meter = widgets::meter(progress, room, &ctx.theme.usage, ctx.theme.faint, ctx.symbols);
     meter.push(v(format!("  {:.2}%", progress * 100.0)));
-    if block.inner(area).height < 8 {
-        // The smallest windows: the progress and the blocks to go.
-        let left = vec![v(format::count(chain.headers.saturating_sub(chain.blocks))), l(ctx, " blocks to go")];
-        put(frame, area, block, vec![Line::from(meter), Line::from(left)]);
-        return;
+    let to_go = format::count(chain.headers.saturating_sub(chain.blocks));
+    let mut lines = vec![Line::from(meter), Line::from(vec![v(to_go), l(ctx, " blocks to go")])];
+    let row = |label, spans| kv(ctx, label, 11, spans);
+    if let Some((speed, eta)) = overview.and_then(|o| o.sync) {
+        let decimals = usize::from(speed < 100.0);
+        lines.push(row("Speed", vec![v(format!("{speed:.decimals$}")), l(ctx, " blocks/s")]));
+        lines.extend(eta.map(|eta| row("Time left", vec![v(format!("~{}", format::duration(eta)))])));
+    } else {
+        lines.push(row("Speed", vec![l(ctx, "measuring…")]));
     }
-    let label = 13;
-    let mut lines = vec![
-        Line::raw(""),
-        Line::from(meter),
-        Line::raw(""),
-        kv(
-            ctx,
-            "Blocks",
-            label,
-            vec![
-                v(format::count(chain.blocks)),
-                l(ctx, " of "),
-                v(format::count(chain.headers)),
-                l(ctx, " known · "),
-                v(format::count(chain.headers.saturating_sub(chain.blocks))),
-                l(ctx, " to go"),
-            ],
-        ),
-    ];
-    match overview.and_then(|o| o.sync) {
-        Some((speed, eta)) => {
-            lines.push(kv(
-                ctx,
-                "Speed",
-                label,
-                vec![v(format!("{speed:.1}")), l(ctx, " blocks/s, measured over the last 2 minutes")],
-            ));
-            if let Some(eta) = eta {
-                lines.push(kv(
-                    ctx,
-                    "Time left",
-                    label,
-                    vec![v(format!("~{}", format::duration(eta))), l(ctx, ", extrapolated from verification progress")],
-                ));
-            }
-        }
-        None => lines.push(kv(ctx, "Speed", label, vec![l(ctx, "measuring…")])),
-    }
-    lines.push(kv(ctx, "Block date", label, vec![v(time::date(chain.time)), l(ctx, " UTC")]));
-    lines.push(kv(ctx, "On disk", label, vec![v(format::bytes(chain.size_on_disk as f64, 0))]));
-    if overview.is_some() {
-        let room = inner.saturating_sub(label + 16).min(40);
-        let download = points(ctx, &ctx.app.histories.download, 1, room * 2);
-        let history = NODE_TRAFFIC.fractions(&download, peak(&download), 1);
-        let mut spans = widgets::trail(&history, room, &ctx.theme.download_graph, ctx.symbols);
-        spans.extend([
-            v("  "),
-            Span::styled("↓ ", fg(ctx.theme.download)),
-            v(ctx.app.histories.download.last().map_or("–".to_owned(), format::rate)),
-        ]);
-        lines.push(kv(ctx, "Download", label, spans));
-    }
-    lines.push(Line::raw(""));
-    lines.push(Line::styled("The mempool returns once the node has caught up.", ctx.styles.label));
+    lines.push(row("Block date", vec![v(time::date(chain.time))]));
+    lines.push(row("On disk", vec![v(format::bytes(chain.size_on_disk as f64, 0))]));
     put(frame, area, block, lines);
 }
 
@@ -609,22 +536,64 @@ mod tests {
     use crate::ui::theme::Theme;
     use crate::ui::widgets::Symbols;
 
-    /// The outbound types keep their dots where they fit, take spaces where they don't, and drop the
-    /// types that don't fit whole.
-    #[test]
-    fn outbound_fits() {
-        let app = App::default();
+    /// Calls `test` with the context of `app`'s panels.
+    fn with_ctx(app: &App, test: impl Fn(&Ctx<'_>)) {
         let theme = Theme::new(
             &crate::ui::theme::Source::Terminal,
             crate::ui::term::Depth::C16,
             &crate::ui::term::palette::Palette::default(),
         );
-        let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now: 0 };
-        let types = [("full".to_owned(), 8), ("block".to_owned(), 2), ("feeler".to_owned(), 1)];
-        let text = |room| outbound(&ctx, &types, room).iter().map(|s| s.content.as_ref()).collect::<String>();
-        assert_eq!(text(30), "8 full · 2 block · 1 feeler");
-        assert_eq!(text(24), "8 full 2 block 1 feeler");
-        assert_eq!(text(14), "8 full 2 block");
-        assert_eq!(text(5), "");
+        test(&Ctx { app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now: 0 });
+    }
+
+    /// The outbound types keep their dots where they fit, take spaces where they don't, and drop the
+    /// types that don't fit whole.
+    #[test]
+    fn outbound_fits() {
+        with_ctx(&App::default(), |ctx| {
+            let types = [("full".to_owned(), 8), ("block".to_owned(), 2), ("feeler".to_owned(), 1)];
+            let text = |room| outbound(ctx, &types, room).iter().map(|s| s.content.as_ref()).collect::<String>();
+            assert_eq!(text(30), "8 full · 2 block · 1 feeler");
+            assert_eq!(text(24), "8 full 2 block 1 feeler");
+            assert_eq!(text(14), "8 full 2 block");
+            assert_eq!(text(5), "");
+        });
+    }
+
+    /// The totals lose the spaces after the arrows, then their decimals, rather than being cut.
+    #[test]
+    fn totals_fit() {
+        let total = |bytes| {
+            let traffic = Some(crate::collector::Traffic { received: bytes, sent: bytes });
+            let overview = Some(Box::new(crate::collector::Overview { traffic, ..Default::default() }));
+            let text = std::cell::RefCell::new(String::new());
+            with_ctx(&App { overview, ..App::default() }, |ctx| {
+                let lines = network(ctx, 26, false);
+                *text.borrow_mut() = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+            });
+            text.into_inner()
+        };
+        assert_eq!(total(99 << 20), "Total ↓ 99.0 MB ↑ 99.0 MB");
+        assert_eq!(total(327 << 20), "Total ↓327.0 MB ↑327.0 MB");
+        assert_eq!(total(1000 << 20), "Total ↓1000 MB ↑1000 MB");
+    }
+
+    /// The line below the mempool's graph loses its words, then goes, rather than being cut.
+    #[test]
+    fn mempool_caption_fits() {
+        let mut history = History::default();
+        history.push(0.0, 1_000_000.0);
+        history.push(2.0, 1_050_000.0);
+        let app = App { clock: 2.0, interval: std::time::Duration::from_secs(2), ..App::default() };
+        with_ctx(&app, |ctx| {
+            let caption = |width| {
+                let lines = mempool_graph(ctx, &history, width, 5);
+                lines.get(4).map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+            };
+            assert_eq!(caption(40).as_deref(), Some("Txs 1,000,000–1,050,000, last 2s"));
+            assert_eq!(caption(31).as_deref(), Some("Txs 1,000,000–1,050,000, 2s"));
+            assert_eq!(caption(26).as_deref(), Some("1,000,000–1,050,000, 2s"));
+            assert_eq!(caption(22), None);
+        });
     }
 }

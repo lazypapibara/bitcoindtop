@@ -127,6 +127,11 @@ fn shows_all<L: Borrow<Vec<Line<'static>>>>(
         })
 }
 
+/// The most columns the panel `key` has needed since the window last changed size, if measured.
+pub(super) fn kept_width(ctx: &Ctx<'_>, key: WidthKey) -> Option<u16> {
+    ctx.app.view.widths.borrow().iter().find(|(name, _)| *name == key).map(|&(_, width)| width)
+}
+
 /// The columns, `frame` included, at which the panel `key`'s lines show all they hold, at most
 /// `most`, or the most it has needed since the window last changed size, whichever is wider.
 /// While the width kept still shows everything, as it does at almost every frame, only that width
@@ -139,8 +144,7 @@ pub(super) fn steady_natural<L: Borrow<Vec<Line<'static>>>>(
     build: impl Fn(usize) -> L,
 ) -> u16 {
     let inner_most = usize::from(most.saturating_sub(frame));
-    let kept = ctx.app.view.widths.borrow().iter().find(|(name, _)| *name == key).map(|&(_, width)| width);
-    let inner = match kept.map(|width| usize::from(width.saturating_sub(frame))) {
+    let inner = match kept_width(ctx, key).map(|width| usize::from(width.saturating_sub(frame))) {
         Some(inner) if inner <= inner_most && shows_all(&build, &tokens(build(inner_most).borrow()), inner) => inner,
         _ => natural_width(1, inner_most, &build),
     };
