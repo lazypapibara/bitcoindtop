@@ -627,7 +627,7 @@ mod tests {
     }
 
     /// The mempool's graph stops half a row short of its top at every height, and still reaches its
-    /// first row; in tty, which has no half rows, it fills that row.
+    /// first row; in tty, which has no half rows, it draws as without the gap.
     #[test]
     fn mempool_graph_keeps_off_the_bands() {
         let mut history = History::default();
@@ -642,6 +642,11 @@ mod tests {
                     let lines = mempool_graph(&ctx, &history, 10, height + 1);
                     let first: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
                     assert_eq!(first.chars().last(), Some(peak), "{symbols} in {height} rows");
+                    if symbols == Symbols::Tty {
+                        let full = stretch(&ranged(&points(&ctx, &history, 1, 20), 0.5), 20);
+                        let full = widgets::graph(&full, 10, height, &ctx.theme.mempool_graph, Direction::Up, symbols);
+                        assert_eq!(lines[..height], full, "tty in {height} rows");
+                    }
                 }
             }
         });
