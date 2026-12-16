@@ -14,7 +14,7 @@ use crate::ui::common::{
     none, points, put, ranged, share, si, steady_natural, stretch, v, whole,
 };
 use crate::ui::term::color::TermColor;
-use crate::ui::widgets::{self, Direction};
+use crate::ui::widgets::{self, Direction, Symbols};
 use crate::{format, sanitize, time};
 
 /// The most columns a panel's full form is measured in.
@@ -432,8 +432,15 @@ fn mempool_graph(ctx: &Ctx<'_>, history: &History, width: usize, rows: usize) ->
     let scaled = ranged(shown, 0.5);
     // Until the session has a panel's worth of samples, those there are fill its width; the line
     // below says how long they cover.
-    let filled = stretch(&scaled, width * 2);
-    let mut lines = widgets::graph(&filled, width, rows - 1, &ctx.theme.mempool_graph, Direction::Up, ctx.symbols);
+    let mut filled = stretch(&scaled, width * 2);
+    let height = rows - 1;
+    // The highest value stops half a row short of the top, which keeps the graph off the bars of the
+    // fee bands above it; tty has no half rows.
+    if ctx.symbols != Symbols::Tty {
+        let highest = 1.0 - 0.5 / height as f64;
+        filled.iter_mut().for_each(|value| *value *= highest);
+    }
+    let mut lines = widgets::graph(&filled, width, height, &ctx.theme.mempool_graph, Direction::Up, ctx.symbols);
     let covered = ctx.app.interval.as_secs_f64() * shown.len().saturating_sub(1) as f64;
     let span = format::duration(covered);
     let range = if shown.is_empty() {
@@ -540,7 +547,6 @@ mod tests {
     use crate::collector::{Overview, Traffic};
     use crate::ui::app::App;
     use crate::ui::theme::Theme;
-    use crate::ui::widgets::Symbols;
 
     /// Calls `test` with the context of `app`'s panels.
     fn with_ctx(app: &App, test: impl Fn(&Ctx<'_>)) {
@@ -618,6 +624,27 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// The mempool's graph stops half a row short of its top at every height, and still reaches its
+    /// first row; in tty, which has no half rows, it fills that row.
+    #[test]
+    fn mempool_graph_keeps_off_the_bands() {
+        let mut history = History::default();
+        history.push(0.0, 1000.0);
+        history.push(2.0, 3000.0);
+        history.push(4.0, 3000.0);
+        let app = App { clock: 4.0, interval: std::time::Duration::from_secs(2), ..App::default() };
+        with_ctx(&app, |ctx| {
+            for (symbols, peak) in [(Symbols::Braille, '⣤'), (Symbols::Block, '▄'), (Symbols::Tty, '█')] {
+                let ctx = Ctx { symbols, ..*ctx };
+                for height in 3..=60 {
+                    let lines = mempool_graph(&ctx, &history, 10, height + 1);
+                    let first: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+                    assert_eq!(first.chars().last(), Some(peak), "{symbols} in {height} rows");
+                }
+            }
+        });
     }
 
     /// The line below the mempool's graph loses its words, then goes, rather than being cut.
