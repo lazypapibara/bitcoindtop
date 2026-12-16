@@ -479,7 +479,8 @@ fn lay_out(overview: &crate::collector::Overview, key: LayoutKey) -> Layout {
     // dot its angle, when the panel's text gets longer or shorter.
     let usual = Geometry { x: f64::from(width) / 2.0, near: USUAL_NEAR, ..centre };
     let (outlined, sums, kept_legend) = outline(width, height, usual);
-    let geometry = Geometry { half_width: centre.half_width, near: centre.near, ..outlined };
+    // The dots keep clear of the panel as it is; the lines start from it.
+    let geometry = Geometry { near: centre.near, ..outlined };
     if let Some((x, y, width, height)) = kept_legend {
         grid.block(x, y, width, height);
     }
@@ -654,17 +655,13 @@ fn centre_lines(ctx: &Ctx<'_>) -> Vec<(String, Style)> {
 }
 
 /// The dots, in id order: each at the angle before which its share of the area `sums` lies, and
-/// its share of the way to the edge there, or in the free cell nearest to that. Dots that fall
-/// outside the area, and those with no free cell within reach, are left out.
+/// its share of the way to the edge there, or where [`free_cell`] finds it room. Dots it finds none
+/// for are left out.
 fn place_dots(grid: &mut Grid, points: &BTreeMap<u64, Point>, at: Geometry, sums: &[f64]) -> Vec<Dot> {
     let mut dots = Vec::new();
     for (&id, point) in points {
         let angle = angle_at(sums, point.around);
         let radius = at.near + (reach(at, angle) - at.near) * point.distance;
-        let (x, y) = cell_at(at, angle, radius);
-        if !grid.inside(x, y) {
-            continue;
-        }
         let Some((x, y, angle)) = free_cell(grid, at, angle, radius) else { continue };
         grid.block(x, y, 1, 1);
         if let Some(cell) = grid.index(x, y).and_then(|i| grid.dots.get_mut(i)) {
@@ -675,9 +672,9 @@ fn place_dots(grid: &mut Grid, points: &BTreeMap<u64, Point>, at: Geometry, sums
     dots
 }
 
-/// The cell `radius` out from the centre at `angle`.
-fn cell_at(at: Geometry, angle: f64, radius: f64) -> (i32, i32) {
-    (floor(at.x + radius * angle.sin()), floor((at.y - radius * angle.cos()) / 2.0))
+/// The cell `radius` out from the centre at the angle whose sine and cosine are given.
+fn cell_at(at: Geometry, (sin, cos): (f64, f64), radius: f64) -> (i32, i32) {
+    (floor(at.x + radius * sin), floor((at.y - radius * cos) / 2.0))
 }
 
 /// The cell for a dot that belongs at `angle` and `radius`, and the angle it is at: the nearest
@@ -690,12 +687,17 @@ fn free_cell(grid: &Grid, at: Geometry, angle: f64, radius: f64) -> Option<(i32,
     };
     let turns = std::iter::once(0).chain((1..=TURNS).flat_map(|n| [n, -n]));
     turns.map(|n| angle + f64::from(n) * 0.9 / radius).find_map(|angle| {
+        // A ray beside the dot's own can end nearer than the dot belongs: the search starts from
+        // that end, and goes both ways a cell at a time to the two ends of the ray.
         let edge = reach(at, angle);
-        let steps = (0..).map(f64::from).take_while(|step| *step <= edge - at.near);
-        steps
-            .flat_map(|step| [radius + step, radius - step])
-            .filter(|radius| (at.near..=edge).contains(radius))
-            .map(|radius| cell_at(at, angle, radius))
+        let start = radius.clamp(at.near, edge);
+        let outward = |step: f64| (step < edge - start + 1.0).then(|| (start + step).min(edge));
+        let inward = |step: f64| (step < start - at.near + 1.0).then(|| (start - step).max(at.near));
+        let towards = angle.sin_cos();
+        let both = (1..).map(f64::from).map(|step| [outward(step), inward(step)]);
+        std::iter::once(start)
+            .chain(both.take_while(|pair| pair.iter().any(Option::is_some)).flatten().flatten())
+            .map(|radius| cell_at(at, towards, radius))
             .find(|&(x, y)| free(x, y))
             .map(|(x, y)| (x, y, angle))
     })
@@ -1386,9 +1388,58 @@ mod tests {
         assert!([18, 21].contains(&dots.first().unwrap().y));
     }
 
+    /// A dot that turns onto a ray ending nearer than it belongs takes the farthest free cell there,
+    /// or one nearer still, down to the nearest circle.
+    #[test]
+    fn dots_turn_onto_shorter_rays() {
+        let at = centred(50.0, 38.0, None);
+        let corner = 50.0_f64.atan2(38.0);
+        let radius = reach(at, corner);
+        // Everything but one cell of a ray beside the corner's, next to the nearest circle.
+        let angle = corner + 0.9 / radius;
+        assert!(reach(at, angle) < radius);
+        let (x, y) = cell_at(at, angle.sin_cos(), at.near);
+        assert_ne!(cell_at(at, corner.sin_cos(), at.near), (x, y));
+        let mut grid = Grid::new(120, 41);
+        let taken: Vec<(i32, i32)> =
+            (0..41).flat_map(|j| (0..120).map(move |i| (i, j))).filter(|&(i, j)| j != y || (i - x).abs() > 1).collect();
+        for (i, j) in taken {
+            grid.block(i, j, 1, 1);
+        }
+        assert_eq!(free_cell(&grid, at, corner, radius), Some((x, y, angle)));
+        // With that one taken too there is no room anywhere.
+        grid.block(x, y, 1, 1);
+        assert_eq!(free_cell(&grid, at, corner, radius), None);
+        // On an empty ray it takes the end.
+        let mut grid = Grid::new(120, 41);
+        for step in 0..400 {
+            let (x, y) = cell_at(at, corner.sin_cos(), f64::from(step) / 400.0 * radius);
+            grid.block(x, y, 1, 1);
+        }
+        let (x, y, turned) = free_cell(&grid, at, corner, radius).unwrap();
+        assert_ne!(turned, corner);
+        let edge = reach(at, turned);
+        assert!((0..4).map(f64::from).any(|step| cell_at(at, turned.sin_cos(), edge - step) == (x, y)));
+    }
+
+    /// In an area narrower or lower than the star's shortest reach, a dot that belongs past the area
+    /// comes in along its ray, on every side alike.
+    #[test]
+    fn dots_past_the_area_come_in() {
+        let at = Geometry { x: 13.0, y: 22.0, ..centred(13.0, 20.0, None) };
+        let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
+        for (around, x) in [(0.25, 25), (0.75, 0)] {
+            let sums = area(at);
+            let points = BTreeMap::from([(1, Point { around, ..point })]);
+            let dots = place_dots(&mut Grid::new(26, 22), &points, at, &sums);
+            assert_eq!(dots.iter().map(|dot| dot.x).collect::<Vec<_>>(), [x]);
+        }
+    }
+
     /// The centre panel's width changes with its text, and the star stays as it is: the same legend,
-    /// and every dot at the same angle, with none on the panel or close to it. At 78 by 31 the legend's corner would
-    /// be kept with one width and not with the next if its cost counted the panel.
+    /// and every dot at the same angle, with none on the panel or close to it. At 78 by 31 the
+    /// legend's corner would be kept with one width and not with the next if its cost counted the
+    /// panel.
     #[test]
     fn the_centre_panel_turns_no_dot() {
         let mut app = app();
@@ -1396,9 +1447,10 @@ mod tests {
             let mut before: Option<Vec<(u64, f64)>> = None;
             let mut legends = HashSet::new();
             let mut widths = HashSet::new();
-            for connections in [1, 10, 100, 1000, u32::MAX] {
+            // Widths both even and odd: an odd one has its centre half a cell off an even area's.
+            for (connections, out) in [(1, 1), (10, 9), (10, 10), (100, 99), (1000, 1000), (u32::MAX, u32::MAX)] {
                 let network = app.overview.as_mut().unwrap().network.as_mut().unwrap();
-                (network.connections_in, network.connections_out) = (connections, connections);
+                (network.connections_in, network.connections_out) = (connections, out);
                 let _ = star(&app, width, height, Symbols::Braille);
                 let layout = app.view.star.borrow();
                 let layout = layout.as_ref().unwrap();
