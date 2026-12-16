@@ -15,12 +15,16 @@
 //!   since the last reading, faint otherwise, and stop at the centre panel and short of the dot.
 //!   Where lines share a cell, it shows only the strongest one's dots, as a cell has one colour.
 //! - Labels go by importance: the latest block's peer, outbound full relay, block relay, manual,
-//!   inbound, the rest, the oldest connection first. Every connected peer first gets its id beside
-//!   its dot where it fits; then ids grow, by the same order, into the ping and, for outbound
-//!   peers, the client, network and transport, all starting in the id's column. Disconnected peers
-//!   keep their id where room is left. A label may cover other peers' lines, never a dot, the
-//!   centre, the legend, another label or its own line, and keeps two blank cells from another
-//!   label on its row.
+//!   inbound, the rest, the oldest connection first. Every connected peer first gets its id, beside
+//!   its dot where that fits, the side away from the centre first, else above or below it. Then, by
+//!   the same order, the ids on that first side get the ping after them, on the same row, so that
+//!   it is plain whose it is; and then, for outbound peers, the client, network and transport on
+//!   the row below. On the left of a dot all this is mirrored: the id is still next to the dot, with
+//!   the ping before it, and both rows end there. Disconnected peers keep their id where room is
+//!   left beside them.
+//! - A label never covers a dot, the centre, the legend, another label or its own line, and keeps two
+//!   blank cells from another label on its row. It may cover other peers' lines, but one with more
+//!   than the id only a few cells of them, so that the lines can still be followed.
 //! - The legend has the bottom left corner kept for it when it takes little of the area: the star's
 //!   edge then goes round it, so no dot or line reaches it. Otherwise it takes the first corner with
 //!   no dot and no line in it: bottom left, bottom right, top left, top right; with none free it is
@@ -60,6 +64,8 @@ const LINE_SAMPLE: u8 = 0x02 | 0x10 | 0x04 | 0x20;
 const TURNS: i32 = 8;
 /// How far from the centre the nearest dots are with a centre panel of the usual width.
 const USUAL_NEAR: f64 = 11.0;
+/// The most cells of other peers' lines a label may cover to show more than the id.
+const MOST_COVERED: usize = 5;
 /// How many even angles the star's area is measured at, to turn a share of it into an angle.
 const SHARES: u32 = 2048;
 /// The largest share of the star's area the legend may take to have its corner kept.
@@ -205,27 +211,31 @@ struct Row {
     /// Its row.
     y: i32,
     /// Its text.
-    segments: Vec<Segment>,
+    segments: Line,
 }
 
 impl Row {
     /// How many cells it takes.
     fn len(&self) -> i32 {
-        let chars: usize = self.segments.iter().map(|(text, _)| text.chars().count()).sum();
-        i32::try_from(chars).unwrap_or(i32::MAX)
+        width_of(&self.segments)
+    }
+
+    /// The cells it takes.
+    fn span(&self) -> Span {
+        (self.x, self.y, self.len())
     }
 }
 
-/// A peer's label texts: the id, then the ping and the client where the peer is known.
-type Texts = (Vec<Segment>, Option<(Vec<Segment>, Vec<Segment>)>);
+/// A label's line: its pieces, each with its ink.
+type Line = Vec<Segment>;
 
-/// A label placed.
-#[derive(Clone, Debug)]
-struct Placed {
-    /// Its lines.
-    rows: Vec<Row>,
-    /// Which side of the dot it is on, if beside it rather than above or below.
-    right: Option<bool>,
+/// A run of cells on a row: the first one's column, the row and how many.
+type Span = (i32, i32, i32);
+
+/// How many cells a line takes.
+fn width_of(line: &[Segment]) -> i32 {
+    let chars: usize = line.iter().map(|(text, _)| text.chars().count()).sum();
+    i32::try_from(chars).unwrap_or(i32::MAX)
 }
 
 /// Where the centre is and how far the star reaches, in units where a cell is one wide and two
@@ -414,8 +424,8 @@ pub(in crate::ui) struct Layout {
     dots: Vec<Dot>,
     /// The legend's column, row, width and height, if a corner was free.
     legend: Option<(i32, i32, i32, i32)>,
-    /// The labels, by peer.
-    labels: BTreeMap<u64, Placed>,
+    /// The rows of each peer's label.
+    labels: BTreeMap<u64, Vec<Row>>,
     /// The peer that sent the latest block.
     block_peer: Option<u64>,
 }
@@ -591,14 +601,14 @@ fn paint(
         }
     }
     let buffer = frame.buffer_mut();
-    for (id, placed) in labels {
+    for (id, rows) in labels {
         // The id takes its dot's shade for the dot's age now, bold while connected.
         let dot = dots.binary_search_by_key(id, |dot| dot.id).ok().and_then(|i| dots.get(i));
         let id_style = dot.map_or(ctx.styles.faint, |dot| {
             let (_, style) = dot_look(ctx, dot, block_peer);
             if dot.connected() { style.add_modifier(Modifier::BOLD) } else { style }
         });
-        for row in &placed.rows {
+        for row in rows {
             let len = row.len();
             for i in [-1, len] {
                 let (x, y) = (row.x + i, row.y);
@@ -829,8 +839,8 @@ fn label_rank(dot: &Dot, block_peer: Option<u64>) -> (u8, u64, u64) {
     (rank, dot.point.since, dot.id)
 }
 
-/// The labels, placed in three passes: every connected peer's id, then the ids grown into more
-/// lines, then the disconnected peers' ids.
+/// The labels, placed in passes: every connected peer's id, then the pings by the ids, then the rows
+/// below them, then the disconnected peers' ids.
 fn place_labels(
     grid: &mut Grid,
     dots: &[Dot],
@@ -838,165 +848,148 @@ fn place_labels(
     info: &HashMap<u64, &PeerInfo>,
     tip: Option<u64>,
     block_peer: Option<u64>,
-) -> BTreeMap<u64, Placed> {
-    let mut placed: BTreeMap<u64, Placed> = BTreeMap::new();
-    let mut candidates: Vec<&Dot> = dots.iter().filter(|d| d.connected()).collect();
-    candidates.sort_by_key(|d| label_rank(d, block_peer));
-    // Each peer's texts, made once for all the places tried: the id, then the ping and the client
-    // where the peer is known.
-    let texts: HashMap<u64, Texts> = dots
-        .iter()
-        .map(|dot| {
-            let more = info.get(&dot.id).map(|peer| {
-                let client = format!(
-                    "{} {} {}",
-                    peers::client_short(&peer.subver),
-                    peers::network_short(&peer.network),
-                    if peer.transport_protocol_type == "v2" { "v2" } else { "v1" }
-                );
-                (ping_segments(peer, tip), vec![(client, Ink::Faint)])
-            });
-            (dot.id, (vec![(format!("#{}", dot.id), Ink::Dot)], more))
-        })
+) -> BTreeMap<u64, Vec<Row>> {
+    let mut placed = BTreeMap::new();
+    let (mut connected, mut gone): (Vec<&Dot>, Vec<&Dot>) = dots.iter().partition(|dot| dot.connected());
+    connected.sort_by_key(|dot| label_rank(dot, block_peer));
+    for dot in &connected {
+        place_id(grid, &mut placed, own_lines, dot, true);
+    }
+    // These start from the id's own cells, so a label grows where its id is and never moves.
+    let full: Vec<(&Dot, Vec<Row>)> = connected
+        .into_iter()
+        .filter_map(|dot| info.get(&dot.id).map(|peer| (dot, full_label(dot, peer, tip))))
         .collect();
-    let id_segments = |dot: &Dot| texts.get(&dot.id).map(|(id, _)| id.clone()).unwrap_or_default();
-    let variants = |dot: &Dot, right: bool, lines: usize| -> Vec<Vec<Row>> {
-        let Some((id, more)) = texts.get(&dot.id) else { return Vec::new() };
-        let id_len = Row { x: 0, y: 0, segments: id.clone() }.len();
-        let x = if right { dot.x + 1 } else { dot.x - id_len };
-        let row = |segments: Vec<Segment>, y: i32| Row { x, y, segments };
-        let base = row(id.clone(), dot.y);
-        let Some((ping, client)) = more.as_ref().filter(|_| lines > 0) else { return vec![vec![base]] };
-        if lines == 1 {
-            return vec![vec![base.clone(), row(ping.clone(), dot.y + 1)], vec![row(ping.clone(), dot.y - 1), base]];
-        }
-        vec![
-            vec![base.clone(), row(ping.clone(), dot.y + 1), row(client.clone(), dot.y + 2)],
-            vec![row(client.clone(), dot.y - 2), row(ping.clone(), dot.y - 1), base],
-        ]
-    };
-    // Pass 1: ids beside the dots, on the outer side first; else just above or below.
-    for dot in &candidates {
-        let outward = dot.angle.sin() >= 0.0;
-        let mut done = false;
-        for right in [outward, !outward] {
-            if let Some(rows) = variants(dot, right, 0).into_iter().next()
-                && fits(grid, own_lines, dot, &rows)
-            {
-                claim(grid, &mut placed, dot.id, rows, Some(right));
-                done = true;
-                break;
-            }
-        }
-        if !done {
-            for dy in [-1, 1] {
-                let id = id_segments(dot);
-                let len = Row { x: 0, y: 0, segments: id.clone() }.len();
-                let rows = vec![Row { x: dot.x - len / 2, y: dot.y + dy, segments: id }];
-                if fits(grid, own_lines, dot, &rows) {
-                    claim(grid, &mut placed, dot.id, rows, None);
-                    break;
-                }
+    for count in [1, 2] {
+        for (dot, rows) in &full {
+            let Some(rows) = rows.get(..count) else { continue };
+            let spans: Vec<Span> = rows.iter().map(Row::span).collect();
+            if covered(grid, &spans) <= MOST_COVERED && fits(grid, own_lines, dot, &spans) {
+                claim(grid, &mut placed, dot.id, rows.to_vec());
             }
         }
     }
-    // Pass 2: ids grow, outbound peers to three lines, inbound to two.
-    for dot in &candidates {
-        let Some(right) = placed.get(&dot.id).and_then(|p| p.right) else { continue };
-        let levels: &[usize] = if dot.point.kind == Kind::Inbound { &[1] } else { &[2, 1] };
-        'grown: for &lines in levels {
-            for side in [right, !right] {
-                for rows in variants(dot, side, lines) {
-                    if fits(grid, own_lines, dot, &rows) {
-                        claim(grid, &mut placed, dot.id, rows, Some(side));
-                        break 'grown;
-                    }
-                }
-            }
-        }
-    }
-    // Pass 3: the disconnected peers' ids, the latest gone first.
-    let mut gone: Vec<&Dot> = dots.iter().filter(|d| !d.connected()).collect();
-    gone.sort_by_key(|d| std::cmp::Reverse((d.point.gone, d.id)));
+    // The latest gone first.
+    gone.sort_by_key(|dot| std::cmp::Reverse((dot.point.gone, dot.id)));
     for dot in gone {
-        let outward = dot.angle.sin() >= 0.0;
-        for right in [outward, !outward] {
-            if let Some(rows) = variants(dot, right, 0).into_iter().next()
-                && fits(grid, own_lines, dot, &rows)
-            {
-                claim(grid, &mut placed, dot.id, rows, Some(right));
-                break;
-            }
-        }
+        place_id(grid, &mut placed, own_lines, dot, false);
     }
     placed
 }
 
-/// A label's second line: `out` or `in`, the last ping, and how many blocks the peer is behind.
-fn ping_segments(peer: &PeerInfo, tip: Option<u64>) -> Vec<Segment> {
+/// Writes a dot's id in the first place where it fits: beside the dot, the side away from the centre
+/// first; then, if `stacked`, above or below it, away from the centre first, in the middle of the
+/// dot's column or to either side of it.
+fn place_id(
+    grid: &mut Grid,
+    placed: &mut BTreeMap<u64, Vec<Row>>,
+    own_lines: &HashMap<u64, Vec<usize>>,
+    dot: &Dot,
+    stacked: bool,
+) {
+    let id = id_line(dot);
+    let len = width_of(&id);
+    let (right, left) = (dot.x + 1, dot.x - len);
+    let sides = if on_right(dot) { [right, left] } else { [left, right] };
+    let away = if dot.angle.cos() >= 0.0 { -1 } else { 1 };
+    let columns = [dot.x - len / 2, dot.x, dot.x - len + 1];
+    let beside = sides.into_iter().map(|x| (x, dot.y));
+    let above_or_below = [away, -away].into_iter().flat_map(|up| columns.map(|x| (x, dot.y + up)));
+    let place =
+        beside.chain(above_or_below.filter(|_| stacked)).find(|&(x, y)| fits(grid, own_lines, dot, &[(x, y, len)]));
+    if let Some((x, y)) = place {
+        claim(grid, placed, dot.id, vec![Row { x, y, segments: id }]);
+    }
+}
+
+/// Whether a dot is on the star's right half, where labels go on the right of their dots.
+fn on_right(dot: &Dot) -> bool {
+    dot.angle.sin() >= 0.0
+}
+
+/// A dot's id, as its label shows it.
+fn id_line(dot: &Dot) -> Line {
+    vec![(format!("#{}", dot.id), Ink::Dot)]
+}
+
+/// All of a connected peer's label, beside its dot on the side away from the centre: the id next to
+/// the dot with the ping on its far side, and below them, for a peer that isn't inbound, the client,
+/// network and transport.
+fn full_label(dot: &Dot, peer: &PeerInfo, tip: Option<u64>) -> Vec<Row> {
+    let (id, ping, space) = (id_line(dot), ping_line(peer, tip), vec![(" ".to_owned(), Ink::Faint)]);
+    let right = on_right(dot);
+    let mut lines = vec![if right { [id, space, ping].concat() } else { [ping, space, id].concat() }];
+    if dot.point.kind != Kind::Inbound {
+        let client = format!(
+            "{} {} {}",
+            peers::client_short(&peer.subver),
+            peers::network_short(&peer.network),
+            if peer.transport_protocol_type == "v2" { "v2" } else { "v1" }
+        );
+        lines.push(vec![(client, Ink::Faint)]);
+    }
+    let row = |(segments, y): (Line, i32)| {
+        let x = if right { dot.x + 1 } else { dot.x - width_of(&segments) };
+        Row { x, y, segments }
+    };
+    lines.into_iter().zip(dot.y..).map(row).collect()
+}
+
+/// A peer's last ping, and how many blocks it is behind.
+fn ping_line(peer: &PeerInfo, tip: Option<u64>) -> Line {
     let ping = match peer.pingtime {
         Some(seconds) if seconds < 1.0 => format!("{:.0}ms", seconds * 1000.0),
         Some(seconds) => format!("{seconds:.1}s"),
         None => "–".to_owned(),
     };
-    let mut segments = vec![(format!("{} {ping}", if peer.inbound { "in" } else { "out" }), Ink::Faint)];
+    let mut line = vec![(ping, Ink::Faint)];
     let synced = u64::try_from(peer.synced_blocks).ok();
     if let (Some(tip), Some(synced)) = (tip, synced)
         && tip > synced
     {
-        segments.push((format!(" -{}", tip - synced), Ink::Warning));
+        line.push((format!(" -{}", tip - synced), Ink::Warning));
     }
-    segments
+    line
 }
 
-/// Whether `rows` can be `dot`'s label: inside the star's open rows, two blank cells from another
-/// label on the row, a cell from any other dot, over no blocked cell or the peer's own line, and
-/// with the rows above and below free of other labels when it has more than one line.
-fn fits(grid: &Grid, own_lines: &HashMap<u64, Vec<usize>>, dot: &Dot, rows: &[Row]) -> bool {
+/// How many of the cells `spans` hold a line.
+fn covered(grid: &Grid, spans: &[Span]) -> usize {
+    spans.iter().map(|&(start, y, len)| (start..start + len).filter(|&x| grid.has_line(x, y)).count()).sum()
+}
+
+/// Whether `dot`'s label can take the cells `spans`: inside the star's open rows, two blank cells
+/// from another label on the row, a cell from any other dot, over no blocked cell or the peer's own
+/// line, and with no other label right above or below when it has more than one row.
+fn fits(grid: &Grid, own_lines: &HashMap<u64, Vec<usize>>, dot: &Dot, spans: &[Span]) -> bool {
     let own = own_lines.get(&dot.id);
-    let several = rows.len() > 1;
-    rows.iter().all(|row| {
-        let len = row.len();
-        if row.x < 0 || row.x + len > grid.width || !grid.open_row(row.y) {
+    let several = spans.len() > 1;
+    let other = |x: i32, y: i32| grid.label(x, y).is_some_and(|owner| owner != dot.id);
+    spans.iter().all(|&(start, y, len)| {
+        if start < 0 || start + len > grid.width || !grid.open_row(y) {
             return false;
         }
-        (-2..=len + 1).all(|i| {
-            let (x, y) = (row.x + i, row.y);
-            if grid.label(x, y).is_some_and(|owner| owner != dot.id) {
-                return false;
-            }
-            if i < -1 || i > len {
-                return true;
-            }
-            if grid.is_dot(x, y) && (x, y) != (dot.x, dot.y) {
-                return false;
-            }
-            let on_own_line =
-                grid.index(x, y).is_some_and(|k| own.is_some_and(|cells| cells.binary_search(&k).is_ok()));
-            if (0..len).contains(&i) && ((grid.is_blocked(x, y) && !grid.is_dot(x, y)) || on_own_line) {
-                return false;
-            }
-            !several || [-1, 1].iter().all(|dy| grid.label(x, y + dy).is_none_or(|owner| owner == dot.id))
-        })
+        let apart = (start - 2..start + len + 2).all(|x| !other(x, y));
+        let off_dots = [start - 1, start + len].iter().all(|&x| !grid.is_dot(x, y) || (x, y) == (dot.x, dot.y));
+        apart
+            && off_dots
+            && (start..start + len).all(|x| {
+                let on_own_line =
+                    || grid.index(x, y).is_some_and(|k| own.is_some_and(|cells| cells.binary_search(&k).is_ok()));
+                !grid.is_blocked(x, y) && !on_own_line() && (!several || (!other(x, y - 1) && !other(x, y + 1)))
+            })
     })
 }
 
-/// Places `rows` as peer `id`'s label, in place of the one it had.
-fn claim(grid: &mut Grid, placed: &mut BTreeMap<u64, Placed>, id: u64, rows: Vec<Row>, right: Option<bool>) {
-    let mut mark = |rows: &[Row], owner: Option<u64>| {
-        for row in rows {
-            for i in 0..row.len() {
-                if let Some(cell) = grid.index(row.x + i, row.y).and_then(|k| grid.labels.get_mut(k)) {
-                    *cell = owner;
-                }
+/// Writes `rows` as peer `id`'s label, over the part of it already there.
+fn claim(grid: &mut Grid, placed: &mut BTreeMap<u64, Vec<Row>>, id: u64, rows: Vec<Row>) {
+    for row in &rows {
+        for x in row.x..row.x + row.len() {
+            if let Some(cell) = grid.index(x, row.y).and_then(|k| grid.labels.get_mut(k)) {
+                *cell = Some(id);
             }
         }
-    };
-    if let Some(old) = placed.get(&id) {
-        mark(&old.rows, None);
     }
-    mark(&rows, Some(id));
-    placed.insert(id, Placed { rows, right });
+    placed.insert(id, rows);
 }
 
 #[cfg(test)]
@@ -1193,13 +1186,116 @@ mod tests {
         grid.block(0, 34, 36, 5);
         let point = Point { around: 0.0, distance: 1.0, kind: Kind::Inbound, since: 0, gone: None };
         let dot = Dot { id: 1, point, x: 60, y: 20, angle: 0.0 };
-        let fit = |x: i32, y: i32| {
-            fits(&grid, &HashMap::new(), &dot, &[Row { x, y, segments: vec![("#1234".to_owned(), Ink::Dot)] }])
-        };
+        let fit = |x: i32, y: i32| fits(&grid, &HashMap::new(), &dot, &[(x, y, 5)]);
         assert!(fit(10, 33) && fit(36, 35));
         assert!(!fit(10, 34) && !fit(35, 35));
         assert!(fit(50, 1) && fit(50, 37));
         assert!(!fit(50, 0) && !fit(50, 38));
+    }
+
+    /// The label of a lone dot of `kind` at (`x`, `y`) in an area of 80 by 41 with the centre in its
+    /// middle and the cells `blocked` taken: its rows as column, row and text.
+    fn label(kind: Kind, x: i32, y: i32, blocked: &[Cells]) -> Vec<(i32, i32, String)> {
+        let mut grid = Grid::new(80, 41);
+        for &(x, y, width, height) in blocked {
+            grid.block(x, y, width, height);
+        }
+        let angle = (f64::from(x) - 40.0).atan2(2.0 * (20.0 - f64::from(y)));
+        let point = Point { around: 0.0, distance: 1.0, kind, since: 0, gone: None };
+        let app = app();
+        let mut peer = app.overview.as_ref().unwrap().peer_list.peers().first().unwrap().clone();
+        (peer.pingtime, peer.synced_blocks, peer.inbound) = (Some(0.123), 5, kind == Kind::Inbound);
+        (peer.subver, peer.network) = ("/Satoshi:29.0.0/".to_owned(), "ipv4".to_owned());
+        peer.transport_protocol_type = "v2".to_owned();
+        let dots = [Dot { id: 7, point, x, y, angle }];
+        let labels = place_labels(&mut grid, &dots, &HashMap::new(), &HashMap::from([(7, &peer)]), Some(5), None);
+        let text = |row: &Row| row.segments.iter().map(|(text, _)| text.as_str()).collect::<String>();
+        labels.get(&7).map_or_else(Vec::new, |label| label.iter().map(|row| (row.x, row.y, text(row))).collect())
+    }
+
+    /// `rows` as [`label`] gives them.
+    fn rows(rows: &[(i32, i32, &str)]) -> Vec<(i32, i32, String)> {
+        rows.iter().map(|&(x, y, text)| (x, y, text.to_owned())).collect()
+    }
+
+    /// A label goes on the side of its dot away from the centre, the id next to the dot with the ping
+    /// on its far side, and the client below, ending at the dot on the left; an inbound peer has none.
+    #[test]
+    fn labels_grow_toward_the_side() {
+        let client = "29.0 ip4 v2";
+        assert_eq!(label(Kind::Full, 60, 10, &[]), rows(&[(61, 10, "#7 123ms"), (61, 11, client)]));
+        assert_eq!(label(Kind::Full, 20, 10, &[]), rows(&[(12, 10, "123ms #7"), (9, 11, client)]));
+        assert_eq!(label(Kind::Inbound, 60, 10, &[]), rows(&[(61, 10, "#7 123ms")]));
+        assert_eq!(label(Kind::Inbound, 20, 10, &[]), rows(&[(12, 10, "123ms #7")]));
+    }
+
+    /// Without room for all of it a label keeps what fits where it is, rather than go elsewhere: the
+    /// client only goes below, and the ping only by an id on the side away from the centre.
+    #[test]
+    fn labels_shrink_in_place() {
+        assert_eq!(label(Kind::Full, 60, 10, &[(0, 11, 80, 1)]), rows(&[(61, 10, "#7 123ms")]));
+        assert_eq!(label(Kind::Full, 60, 10, &[(66, 10, 1, 1)]), rows(&[(61, 10, "#7")]));
+        assert_eq!(label(Kind::Full, 20, 10, &[(14, 10, 1, 1)]), rows(&[(18, 10, "#7")]));
+        assert_eq!(label(Kind::Full, 60, 10, &[(61, 10, 1, 1)]), rows(&[(58, 10, "#7")]));
+        assert_eq!(label(Kind::Full, 20, 10, &[(19, 10, 1, 1)]), rows(&[(21, 10, "#7")]));
+    }
+
+    /// With no room beside its dot an id goes above or below it, away from the centre first: in the
+    /// middle of the dot's column, or to the side of it that is free.
+    #[test]
+    fn ids_go_above_or_below() {
+        let sides = |y: i32| [(0, y, 40, 1), (41, y, 39, 1)];
+        assert_eq!(label(Kind::Full, 40, 8, &sides(8)), rows(&[(39, 7, "#7")]));
+        assert_eq!(label(Kind::Full, 40, 32, &sides(32)), rows(&[(39, 33, "#7")]));
+        let [left, right] = sides(8);
+        assert_eq!(label(Kind::Full, 40, 8, &[left, right, (0, 7, 40, 1)]), rows(&[(40, 7, "#7")]));
+        assert_eq!(label(Kind::Full, 40, 8, &[left, right, (0, 7, 80, 1)]), rows(&[(39, 9, "#7")]));
+    }
+
+    /// A label covers a few cells of other peers' lines to show the ping or the client, and no more;
+    /// the id has no such limit.
+    #[test]
+    fn labels_cover_few_line_cells() {
+        let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
+        let dot = Dot { id: 7, point, x: 60, y: 10, angle: std::f64::consts::FRAC_PI_2 };
+        let app = app();
+        let peer = app.overview.as_ref().unwrap().peer_list.peers().first().unwrap();
+        // The length of each row of the label, with lines through `lines` of the cells from the id on
+        // and through `below` of those on the row below.
+        let lens = |lines: i32, below: i32| {
+            let mut grid = Grid::new(120, 41);
+            for (y, count) in [(10, lines), (11, below)] {
+                for x in 61..61 + count {
+                    let cell = grid.index(x, y).unwrap();
+                    grid.activity[cell] = Some(Activity::Idle);
+                }
+            }
+            let labels = place_labels(&mut grid, &[dot], &HashMap::new(), &HashMap::from([(7, peer)]), None, None);
+            labels[&7].iter().map(Row::len).collect::<Vec<_>>()
+        };
+        let all = lens(0, 0);
+        let (first, id) = (all[0], 2);
+        assert_eq!(all.len(), 2);
+        assert_eq!((lens(5, 0), lens(3, 2)), (all.clone(), all));
+        assert_eq!((lens(5, 1), lens(3, 3)), (vec![first], vec![first]));
+        assert_eq!(lens(6, 0), [id]);
+    }
+
+    /// Labels may touch at their corners, but a label of several lines has no other one right above
+    /// or below it, and on the same row two cells stay blank between labels.
+    #[test]
+    fn labels_touch_only_at_corners() {
+        let mut grid = Grid::new(80, 41);
+        for x in 10..15 {
+            let cell = grid.index(x, 5).unwrap();
+            grid.labels[cell] = Some(1);
+        }
+        let point = Point { around: 0.0, distance: 1.0, kind: Kind::Full, since: 0, gone: None };
+        let dot = Dot { id: 2, point, x: 40, y: 20, angle: 0.0 };
+        let fit = |x: i32, y: i32| fits(&grid, &HashMap::new(), &dot, &[(x, y, 5), (x, y + 1, 5)]);
+        assert!(fit(15, 6) && fit(5, 6) && fit(15, 3) && fit(5, 3));
+        assert!(!fit(14, 6) && !fit(6, 6) && !fit(14, 3) && !fit(6, 3));
+        assert!(fit(17, 5) && !fit(16, 5) && fit(3, 5) && !fit(4, 5));
     }
 
     /// A star too crowded for every dot to find a free cell still leaves the kept legend corner
@@ -1446,7 +1542,7 @@ mod tests {
         for (id, placed) in &layout.labels {
             let dot = layout.dots.iter().find(|dot| dot.id == *id).unwrap();
             let (_, shade) = dot_look(&ctx, dot, layout.block_peer);
-            for row in &placed.rows {
+            for row in placed {
                 let mut x = row.x;
                 for (text, ink) in &row.segments {
                     let cell = &buffer[(u16::try_from(x).unwrap(), u16::try_from(row.y).unwrap())];
