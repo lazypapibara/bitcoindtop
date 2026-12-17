@@ -1173,6 +1173,7 @@ mod tests {
         assert_ne!(theme.background, theme.selection);
         let selection_bg = Color::from(theme.selection);
         let selection_fg = Color::from(theme.selection_text);
+        let marker_fg = theme.styles().key.fg.unwrap();
 
         for extended in [false, true] {
             app.peers.extended = extended;
@@ -1191,6 +1192,7 @@ mod tests {
             let (marker_x, row_y) = (0..area.height)
                 .find_map(|y| (0..area.width).find(|&x| buffer[(x, y)].symbol() == "▶").map(|x| (x, y)))
                 .unwrap();
+            assert_eq!(buffer[(marker_x, row_y)].fg, marker_fg, "the marker keeps the key colour");
 
             let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now };
             let sorted = app.sorted_peers();
