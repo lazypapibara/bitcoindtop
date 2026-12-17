@@ -899,6 +899,16 @@ mod tests {
         let theme = Theme::new(&Source::Terminal, Depth::C16, &greys);
         assert_eq!((theme.faint, theme.star.other.connected.color), (TermColor::Ansi(4), TermColor::Ansi(6)));
 
+        // The only grey that fits is the text's own: the star takes the text's colour, plain, so it
+        // still differs from a manual connection's bold.
+        let mut text_grey = Palette { ansi: [Some(bg); 16], foreground: Some(fg), background: Some(bg) };
+        if let Some(slot) = text_grey.ansi.get_mut(7) {
+            *slot = Some(fg);
+        }
+        let theme = Theme::new(&Source::Terminal, Depth::C16, &text_grey);
+        assert_eq!(theme.star.other.connected, Shade { color: TermColor::Default, dim: false, bold: false });
+        assert_ne!(theme.star.other.connected, theme.star.manual.connected);
+
         let flat = Palette { ansi: [Some(bg); 16], foreground: Some(Rgb(120, 120, 120)), background: Some(bg) };
         let theme = Theme::new(&Source::Terminal, Depth::C16, &flat);
         assert_eq!(theme.faint, TermColor::Default);
