@@ -457,29 +457,39 @@ impl Colors {
     /// The faint colour: ANSI 8, unless it is too close to the background or stands out more than
     /// the text does; then halfway between text and background.
     fn faint(&self) -> TermColor {
+        self.faint_among(|_| true)
+    }
+
+    /// The faint colour for the star's short-lived connections: as [`Colors::faint`], but at 16
+    /// colours only a grey that isn't the text's colour or a connection type's, so a short-lived
+    /// connection never draws as another type.
+    fn star_faint(&self) -> TermColor {
+        let taken = [Slot::Foreground, BLUE, MAGENTA, YELLOW].map(|slot| self.known.get(slot));
+        self.faint_among(|ansi| is_grey(ansi) && !taken.contains(&Some(ansi)))
+    }
+
+    /// The faint colour, at 16 colours chosen among the ANSI colours `fits` accepts.
+    fn faint_among(&self, fits: impl Fn(Rgb) -> bool) -> TermColor {
         match self.faint_instead() {
             None => self.slot(BRIGHT_BLACK),
-            Some(rgb) if self.depth == Depth::C16 => self.faint_16(rgb),
+            Some(rgb) if self.depth == Depth::C16 => self.faint_16(rgb, fits),
             Some(rgb) => self.rgb(rgb),
         }
     }
 
-    /// At 16 colours, the known ANSI grey nearest `rgb` among those that serve as faint: far
-    /// enough from the background, no farther than the text, close to `rgb`, and not the colour of
-    /// the text or of a connection type on the star, so a short-lived connection never draws as
-    /// another type. Where none does, the text's own colour, as the nearest of all could be the
-    /// background or the grey just turned down.
-    fn faint_16(&self, rgb: Rgb) -> TermColor {
+    /// At 16 colours, the known ANSI colour nearest `rgb` among those `fits` accepts that serve as
+    /// faint: far enough from the background, no farther than the text, and close to `rgb`. Where
+    /// none does, the text's own colour, as the nearest of all could be the background or the grey
+    /// just turned down.
+    fn faint_16(&self, rgb: Rgb, fits: impl Fn(Rgb) -> bool) -> TermColor {
         let (Some(fg), Some(bg)) = (self.known.get(Slot::Foreground), self.known.get(Slot::Background)) else {
             return TermColor::Default;
         };
         let farthest = color::distance(fg, bg);
-        let taken = [Some(fg), self.known.get(BLUE), self.known.get(MAGENTA), self.known.get(YELLOW)];
         (0_u8..)
             .zip(self.known.ansi)
             .filter_map(|(i, known)| known.map(|ansi| (i, ansi)))
-            .filter(|&(i, ansi)| ![BLUE, MAGENTA, YELLOW].contains(&Slot::Ansi(i)) && !taken.contains(&Some(ansi)))
-            .filter(|&(_, ansi)| is_grey(ansi))
+            .filter(|&(_, ansi)| fits(ansi))
             .filter(|&(_, ansi)| (FAINT_MIN_DISTANCE..=farthest).contains(&color::distance(ansi, bg)))
             .filter(|&(_, ansi)| color::distance(rgb, ansi) <= FAINT_MIN_DISTANCE)
             .min_by_key(|&(_, ansi)| color::distance(rgb, ansi))
@@ -498,7 +508,7 @@ impl Colors {
     /// The star's colour for short-lived connections: faint, so ANSI 8 where it shows on the
     /// background and halfway between text and background where it doesn't.
     fn faint_shades(&self) -> Shades {
-        let faint = self.faint();
+        let faint = self.star_faint();
         let mut shades = self.shades_of(self.faint_instead().or_else(|| self.known.get(BRIGHT_BLACK)), faint);
         // Where faint is the text's own colour, as manual connections are, plain rather than bold
         // tells the two apart.
@@ -853,19 +863,29 @@ mod tests {
         assert!(index != 8 && color::distance(chosen, solarized.background) >= FAINT_MIN_DISTANCE, "ANSI {index}");
         assert_eq!(theme.star.other.connected.color, theme.faint);
 
-        // xterm's colours with a darkened ANSI 8: only vivid colours or white would show.
+        // xterm's colours with a darkened ANSI 8: only vivid colours or white would show, so the
+        // star takes the text's colour.
         let (fg, bg) = (Rgb(200, 200, 200), Rgb(0, 0, 0));
         let mut palette = Palette { ansi: color::XTERM_16.map(Some), foreground: Some(fg), background: Some(bg) };
         if let Some(grey) = palette.ansi.get_mut(8) {
             *grey = Some(Rgb(30, 30, 30));
         }
-        assert_eq!(Theme::new(&Source::Terminal, Depth::C16, &palette).faint, TermColor::Default);
+        let theme = Theme::new(&Source::Terminal, Depth::C16, &palette);
+        assert_eq!(theme.star.other.connected.color, TermColor::Default);
 
-        // Greys around the middle of a dim text on black: the nearest that shows on the
-        // background and isn't a connection type's slot.
+        // The only grey that shows is too far from the middle: the text's colour, for the star
+        // and for the rest of the screen.
+        let mut far = Palette { ansi: [Some(bg); 16], foreground: Some(fg), background: Some(bg) };
+        if let Some(grey) = far.ansi.get_mut(7) {
+            *grey = Some(Rgb(150, 150, 150));
+        }
+        let theme = Theme::new(&Source::Terminal, Depth::C16, &far);
+        assert_eq!((theme.faint, theme.star.other.connected.color), (TermColor::Default, TermColor::Default));
+
+        // Greys around the middle of a dim text on black.
         let (fg, bg) = (Rgb(80, 80, 80), Rgb(0, 0, 0));
         let mut greys = Palette { ansi: color::XTERM_16.map(Some), foreground: Some(fg), background: Some(bg) };
-        for (index, grey) in [(8, 10), (2, 30), (4, 50), (6, 60), (7, 70)] {
+        for (index, grey) in [(8, 10), (2, 30), (4, 50), (12, 50), (6, 60), (7, 70)] {
             if let Some(slot) = greys.ansi.get_mut(index) {
                 *slot = Some(Rgb(grey, grey, grey));
             }
@@ -873,9 +893,11 @@ mod tests {
         if let Some(slot) = greys.ansi.get_mut(1) {
             *slot = Some(Rgb(60, 40, 20));
         }
-        // ANSI 1 is nearer but tinted, ANSI 2 is too close to the background, ANSI 4 is blue's
-        // slot, and ANSI 6 is nearer than ANSI 7.
-        assert_eq!(Theme::new(&Source::Terminal, Depth::C16, &greys).faint, TermColor::Ansi(6));
+        // For the star, ANSI 1 is nearer but tinted, ANSI 2 is too close to the background, ANSI 4
+        // and ANSI 12 are blue, and ANSI 6 is nearer than ANSI 7. The rest of the screen takes the
+        // nearest that shows.
+        let theme = Theme::new(&Source::Terminal, Depth::C16, &greys);
+        assert_eq!((theme.faint, theme.star.other.connected.color), (TermColor::Ansi(4), TermColor::Ansi(6)));
 
         let flat = Palette { ansi: [Some(bg); 16], foreground: Some(Rgb(120, 120, 120)), background: Some(bg) };
         let theme = Theme::new(&Source::Terminal, Depth::C16, &flat);
@@ -902,6 +924,10 @@ mod tests {
             foreground: Some(hex(0xd8dee9)),
             background: Some(hex(0x2e3440)),
         };
+        // Nord's separators and empty cells stay its frost blue at 16 colours, as no grey of its
+        // shows; only the star leaves the blue to full-relay peers.
+        let nord_16 = Theme::new(&Source::Terminal, Depth::C16, &nord);
+        assert_eq!((nord_16.faint, nord_16.star.other.connected.color), (TermColor::Ansi(4), TermColor::Default));
         let mut dark_grey = Palette {
             ansi: color::XTERM_16.map(Some),
             foreground: Some(Rgb(200, 200, 200)),
