@@ -14,7 +14,7 @@
 //! - faint (empty meter cells, separators) is ANSI 8, unless that is too close to the background or
 //!   stands out more than the text, as in Solarized; then it is halfway between text and background.
 //! - the overview's star of peers: a colour per connection type (full relay blue, block relay
-//!   magenta, inbound yellow, manual the text's, the short-lived ones ANSI 8), the same at every
+//!   magenta, inbound yellow, manual the text's, the short-lived ones faint), the same at every
 //!   age; where computed colours don't show, the terminal's own colour, bold to stand apart from
 //!   the dim of a peer gone, and otherwise paler for a peer gone; its lines are vivid orange for
 //!   the peer of the latest block and vivid cyan for peers that sent new transactions, picked for
@@ -317,7 +317,7 @@ impl Theme {
                 block: c.shades(MAGENTA),
                 inbound: c.shades(YELLOW),
                 manual: c.shades(Slot::Foreground),
-                other: c.shades(BRIGHT_BLACK),
+                other: c.faint_shades(),
                 line_block: c.vivid(VIVID_ORANGE, RED),
                 block_gone: c.toward_background(c.vivid_rgb(VIVID_ORANGE), RED, GONE_BLOCK_SHADE),
                 line_tx: c.vivid(VIVID_CYAN, BRIGHT_CYAN),
@@ -457,16 +457,44 @@ impl Colors {
     /// The faint colour: ANSI 8, unless it is too close to the background or stands out more than
     /// the text does; then halfway between text and background.
     fn faint(&self) -> TermColor {
-        let known = &self.known;
-        if let (Some(grey), Some(fg), Some(bg)) =
-            (known.get(BRIGHT_BLACK), known.get(Slot::Foreground), known.get(Slot::Background))
-        {
-            let to_bg = color::distance(grey, bg);
-            if to_bg < FAINT_MIN_DISTANCE || to_bg > color::distance(fg, bg) {
-                return if self.depth == Depth::None { TermColor::Default } else { self.rgb(mix(fg, bg, 1, 2)) };
-            }
+        match self.faint_instead() {
+            None => self.slot(BRIGHT_BLACK),
+            Some(rgb) if self.depth == Depth::C16 => self.faint_16(rgb),
+            Some(rgb) => self.rgb(rgb),
         }
-        self.slot(BRIGHT_BLACK)
+    }
+
+    /// At 16 colours, the known ANSI colour nearest `rgb` among those that serve as faint: far
+    /// enough from the background, no farther than the text, and close to `rgb`, so not a vivid
+    /// colour that reads as a connection type. Where none does, the text's own colour, as the
+    /// nearest of all could be the background or the grey just turned down.
+    fn faint_16(&self, rgb: Rgb) -> TermColor {
+        let (Some(fg), Some(bg)) = (self.known.get(Slot::Foreground), self.known.get(Slot::Background)) else {
+            return TermColor::Default;
+        };
+        let farthest = color::distance(fg, bg);
+        (0_u8..)
+            .zip(self.known.ansi)
+            .filter_map(|(i, known)| known.map(|ansi| (i, ansi)))
+            .filter(|&(_, ansi)| (FAINT_MIN_DISTANCE..=farthest).contains(&color::distance(ansi, bg)))
+            .filter(|&(_, ansi)| color::distance(rgb, ansi) <= FAINT_MIN_DISTANCE)
+            .min_by_key(|&(_, ansi)| color::distance(rgb, ansi))
+            .map_or(TermColor::Default, |(i, _)| TermColor::Ansi(i))
+    }
+
+    /// Halfway between text and background, where ANSI 8 is known to be too close to the
+    /// background or to stand out more than the text; `None` where ANSI 8 serves as faint.
+    fn faint_instead(&self) -> Option<Rgb> {
+        let known = &self.known;
+        let (grey, fg, bg) = (known.get(BRIGHT_BLACK)?, known.get(Slot::Foreground)?, known.get(Slot::Background)?);
+        let to_bg = color::distance(grey, bg);
+        (to_bg < FAINT_MIN_DISTANCE || to_bg > color::distance(fg, bg)).then(|| mix(fg, bg, 1, 2))
+    }
+
+    /// The star's colour for short-lived connections: faint, so ANSI 8 where it shows on the
+    /// background and halfway between text and background where it doesn't.
+    fn faint_shades(&self) -> Shades {
+        self.shades_of(self.faint_instead().or_else(|| self.known.get(BRIGHT_BLACK)), self.faint())
     }
 
     /// Whether computed colours can be shown: the terminal has more than 16 colours.
@@ -479,11 +507,23 @@ impl Colors {
     /// gone. Otherwise the terminal's own colour, bold for a connected peer to stand apart from a
     /// peer gone, which is dim.
     fn shades(&self, slot: Slot) -> Shades {
-        let connected = match (self.known.get(slot), self.known.get(Slot::Background)) {
-            (Some(color), Some(_)) if self.smooth() => Shade { color: self.rgb(color), dim: false, bold: false },
-            _ => Shade { color: self.slot(slot), dim: false, bold: true },
-        };
-        Shades { connected, gone: self.toward_background(self.known.get(slot), slot, GONE_SHADE) }
+        self.shades_of(self.known.get(slot), self.slot(slot))
+    }
+
+    /// The star's shades of `rgb` as [`Colors::shades`] gives them, with `fallback` as the
+    /// terminal's own colour where `rgb` or the background isn't known or can't be shown.
+    fn shades_of(&self, rgb: Option<Rgb>, fallback: TermColor) -> Shades {
+        let plain = |color| Shade { color, dim: false, bold: false };
+        match (rgb, self.known.get(Slot::Background)) {
+            (Some(color), Some(background)) if self.smooth() => Shades {
+                connected: plain(self.rgb(color)),
+                gone: plain(self.rgb(mix(background, color, GONE_SHADE, 100))),
+            },
+            _ => Shades {
+                connected: Shade { color: fallback, dim: false, bold: true },
+                gone: Shade { color: fallback, dim: true, bold: false },
+            },
+        }
     }
 
     /// `rgb` `percent` of the way from the background, where both are known and computed colours
@@ -722,6 +762,90 @@ mod tests {
         assert_eq!(star_no_background.full.connected, Shade { color: blue, dim: false, bold: true });
         assert_eq!((star.line_block, star.line_tx), (TermColor::Ansi(1), TermColor::Ansi(14)));
         assert_eq!(star.block_gone, Shade { color: TermColor::Ansi(1), dim: true, bold: false });
+    }
+
+    /// Short-lived ("other") dots on the star never blend into the background and always tell
+    /// connected and disconnected peers apart on every bundled scheme, at Truecolor, 256 and 16
+    /// colours, both when chosen as a scheme and when reported as the terminal's palette.
+    #[test]
+    fn other_dots_show_on_every_bundled_scheme() {
+        let check = |label: &str, theme: &Theme, known_scheme: Option<&Scheme>| {
+            let other = theme.star.other;
+            assert_ne!(other.connected, other.gone, "{label}: connected and gone match ({other:?})");
+            for (state, shade) in [("connected", other.connected), ("gone", other.gone)] {
+                assert_ne!(shade.color, theme.background, "{label} {state} equals theme background");
+                if let Some(scheme) = known_scheme {
+                    match shade.color {
+                        TermColor::Rgb(rgb) => {
+                            assert_ne!(rgb, scheme.background, "{label} {state} RGB equals scheme background");
+                        }
+                        TermColor::Indexed(index) => {
+                            assert_ne!(
+                                index,
+                                color::nearest_256(scheme.background),
+                                "{label} {state} index equals 256-colour background"
+                            );
+                        }
+                        TermColor::Ansi(index) => {
+                            assert_ne!(
+                                scheme.ansi[usize::from(index)],
+                                scheme.background,
+                                "{label} {state} ANSI {index} equals scheme background"
+                            );
+                        }
+                        TermColor::Default => panic!("{label} {state} unexpectedly Default"),
+                    }
+                }
+            }
+        };
+
+        for bundled in &bundled::THEMES {
+            let source = scheme(bundled.name);
+            let palette = palette_of(&bundled.scheme);
+
+            // Chosen as a scheme: Truecolor and C256 use the scheme's colours; C16 falls back to
+            // the terminal's own colours (with or without a reported palette).
+            for depth in [Depth::Truecolor, Depth::C256] {
+                let theme = Theme::new(&source, depth, &Palette::default());
+                check(&format!("{} scheme {depth}", bundled.name), &theme, Some(&bundled.scheme));
+            }
+            let theme = Theme::new(&source, Depth::C16, &Palette::default());
+            check(&format!("{} scheme c16 (no palette)", bundled.name), &theme, None);
+            let theme = Theme::new(&source, Depth::C16, &palette);
+            check(&format!("{} scheme c16 (reported palette)", bundled.name), &theme, Some(&bundled.scheme));
+
+            // Reported as the terminal's palette under the "terminal" theme at every colour depth.
+            for depth in [Depth::Truecolor, Depth::C256, Depth::C16] {
+                let theme = Theme::new(&Source::Terminal, depth, &palette);
+                check(&format!("{} terminal {depth}", bundled.name), &theme, Some(&bundled.scheme));
+            }
+        }
+    }
+
+    /// At 16 colours, where ANSI 8 is too close to the background, faint takes the nearest grey
+    /// that shows on the background, never ANSI 8 again, the background itself or a vivid colour;
+    /// and the text's own colour where no ANSI colour fits.
+    #[test]
+    fn faint_at_16_colours_shows_on_the_background() {
+        let solarized = bundled::find("solarized-dark").unwrap().scheme;
+        let theme = Theme::new(&Source::Terminal, Depth::C16, &palette_of(&solarized));
+        let TermColor::Ansi(index) = theme.faint else { panic!("{:?}", theme.faint) };
+        let chosen = solarized.ansi[usize::from(index)];
+        assert!(index != 8 && color::distance(chosen, solarized.background) >= FAINT_MIN_DISTANCE, "ANSI {index}");
+        assert_eq!(theme.star.other.connected.color, theme.faint);
+
+        // xterm's colours with a darkened ANSI 8: only vivid colours or white would show.
+        let (fg, bg) = (Rgb(200, 200, 200), Rgb(0, 0, 0));
+        let mut palette = Palette { ansi: color::XTERM_16.map(Some), foreground: Some(fg), background: Some(bg) };
+        if let Some(grey) = palette.ansi.get_mut(8) {
+            *grey = Some(Rgb(30, 30, 30));
+        }
+        assert_eq!(Theme::new(&Source::Terminal, Depth::C16, &palette).faint, TermColor::Default);
+
+        let flat = Palette { ansi: [Some(bg); 16], foreground: Some(Rgb(120, 120, 120)), background: Some(bg) };
+        let theme = Theme::new(&Source::Terminal, Depth::C16, &flat);
+        assert_eq!(theme.faint, TermColor::Default);
+        assert_eq!(theme.star.other.connected, Shade { color: TermColor::Default, dim: false, bold: true });
     }
 
     /// Mixing is exact at the ends and rounds in between.
