@@ -134,6 +134,32 @@ fn every_size() {
     }
 }
 
+/// The traffic graphs end at their newest reading, at the panel's right edge, and both show down
+/// to the fewest rows the panel has.
+#[test]
+fn traffic_to_the_edge() {
+    let mut app = live(Screen::Overview);
+    let at = app.clock;
+    app.histories.download.push(at, 1e9);
+    app.histories.upload.push(at, 1e9);
+    for (width, height) in [(160, 23), (160, 48), (188, 53)] {
+        let text = render(&app, width, height);
+        let lines: Vec<&str> = text.lines().skip_while(|line| !line.contains("┐Traffic┌")).collect();
+        let caption = |caption: &str| lines.iter().position(|line| line.contains(caption)).unwrap();
+        let graphs = lines.get(caption("↓ download") + 1..caption("↑ upload")).unwrap();
+        // Only the newest reading is high enough for the first row and the last.
+        assert!(graphs.len() >= 2, "{width}x{height}\n{text}");
+        for line in [graphs.first().unwrap(), graphs.last().unwrap()] {
+            let row: Vec<char> = line.chars().skip(2).take(28).collect();
+            let (newest, before) = row.split_last().unwrap();
+            assert!(
+                ('\u{2801}'..='\u{28ff}').contains(newest) && !before.contains(newest),
+                "{width}x{height}: {row:?}\n{text}"
+            );
+        }
+    }
+}
+
 /// The overview's star: a dot for every peer on it at every size it is drawn whole, none covered by
 /// a label or a line; at the largest size every connected peer has its id beside it.
 #[test]
@@ -143,7 +169,19 @@ fn star_dots() {
     let connected = star.points().values().filter(|p| p.gone.is_none()).count();
     let gone = star.points().len() - connected;
     assert!(connected >= 16 && gone >= 1, "{connected} connected, {gone} gone");
-    for (width, height) in [(80, 24), (100, 30), (120, 40), (160, 48), (240, 67)] {
+    for (width, height) in [
+        (60, 50),
+        (80, 24),
+        (88, 30),
+        (100, 30),
+        (100, 60),
+        (120, 40),
+        (122, 32),
+        (160, 23),
+        (160, 48),
+        (188, 53),
+        (240, 67),
+    ] {
         let text = render(&app, width, height);
         let legend = usize::from(text.contains("● full"));
         assert_eq!(text.matches('●').count(), connected + 5 * legend, "{width}x{height}\n{text}");
@@ -455,7 +493,12 @@ fn initial_download() {
     }
     insta::assert_snapshot!("initial_download_80x24", render(&app, 80, 24));
     insta::assert_snapshot!("initial_download_160x48", render(&app, 160, 48));
+    insta::assert_snapshot!("initial_download_188x80", render(&app, 188, 80));
     insta::assert_snapshot!("initial_download_40x12", render(&app, 40, 12));
+    // The speed is there from the start, and nothing in the panel counts seconds.
+    app.overview.as_mut().unwrap().sync = None;
+    assert!(render(&app, 160, 48).contains("│ Speed      measuring…"));
+    assert!(!app.view.ticking.get());
 }
 
 /// The Events screen's app: five simulated minutes on it, so blocks and peers have come and gone,
@@ -573,6 +616,7 @@ fn space_by_content() {
                 ("│ Load ", "0.84"),
                 ("│ Disk ", "412 GB free"),
                 ("│ Diff ", "135.0 T"),
+                ("│ Total ", "276.3 MB"),
                 ("│ Out ", "9 full · 2 block"),
                 ("│ Top ", "Satoshi:29.1.0 ×5"),
                 ("│ Proxy ", "127.0.0.1:9050 · onion"),
@@ -593,8 +637,11 @@ fn space_by_content() {
         ),
     ];
     for (screen, app, wanted) in &checks {
-        for height in [12, 23, 24, 30, 40, 48, 67] {
-            for width in (40..=240).step_by(3).chain([79, 80, 99, 100, 119, 120, 159, 160]) {
+        for height in [12, 23, 24, 30, 32, 40, 48, 53, 67, 80] {
+            for width in (40..=240)
+                .step_by(3)
+                .chain([60, 79, 80, 88, 90, 92, 96, 99, 100, 119, 120, 122, 128, 152, 159, 160, 184, 188])
+            {
                 let text = render(app, width, height);
                 for (start, rest) in *wanted {
                     for line in text.lines() {

@@ -5,6 +5,7 @@ Maintainer
 
   bitcoindtop was researched, specified, implemented and tested by Claude
   (Anthropic), using Claude Code.
+  Reviewed by Gemini (Google).
 
 The original
   btcmonitor, by Alexander Falk (MIT). bitcoindtop is based on it: its logic
