@@ -710,6 +710,16 @@ mod tests {
         let blue = TermColor::Ansi(4);
         assert_eq!(star.full.connected, Shade { color: blue, dim: false, bold: true });
         assert_eq!(star.full.gone, Shade { color: blue, dim: true, bold: false });
+        // Known colours that can't be shown as they are, and a reported palette without its
+        // background, give the terminal's own colour, bold.
+        let sixteen = Theme::new(&scheme("catppuccin-frappe"), Depth::C16, &Palette::default()).star;
+        assert!(matches!(sixteen.full.connected, Shade { dim: false, bold: true, .. }), "{:?}", sixteen.full);
+        let reported = Theme::new(&Source::Terminal, Depth::C16, &palette_of(&frappe)).star;
+        assert_eq!(reported.full.connected, Shade { color: blue, dim: false, bold: true });
+        let mut no_background = palette_of(&frappe);
+        no_background.background = None;
+        let star_no_background = Theme::new(&Source::Terminal, Depth::Truecolor, &no_background).star;
+        assert_eq!(star_no_background.full.connected, Shade { color: blue, dim: false, bold: true });
         assert_eq!((star.line_block, star.line_tx), (TermColor::Ansi(1), TermColor::Ansi(14)));
         assert_eq!(star.block_gone, Shade { color: TermColor::Ansi(1), dim: true, bold: false });
     }
