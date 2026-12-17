@@ -14,11 +14,12 @@
 //! - faint (empty meter cells, separators) is ANSI 8, unless that is too close to the background or
 //!   stands out more than the text, as in Solarized; then it is halfway between text and background.
 //! - the overview's star of peers: a colour per connection type (full relay blue, block relay
-//!   magenta, inbound yellow, manual the text's, the short-lived ones faint), in four shades from
-//!   the background towards it as a connection ages, or dim, plain, then bold where the colours
-//!   aren't known; its lines are vivid orange for the peer of the latest block and vivid cyan for peers
-//!   that sent new transactions, picked for a dark or a light background, or ANSI red and bright
-//!   cyan where the background isn't known or the terminal shows 16 colours.
+//!   magenta, inbound yellow, manual the text's, the short-lived ones ANSI 8), the same at every
+//!   age; where computed colours don't show, the terminal's own colour, bold to stand apart from
+//!   the dim of a peer gone, and otherwise paler for a peer gone; its lines are vivid orange for
+//!   the peer of the latest block and vivid cyan for peers that sent new transactions, picked for
+//!   a dark or a light background, or ANSI red and bright cyan where the background isn't known or
+//!   the terminal shows 16 colours.
 //!
 //! Every colour is converted once, here, to what the terminal shows:
 //!
@@ -111,9 +112,6 @@ const BRIGHT_CYAN: Slot = Slot::Ansi(14);
 /// as [`color::distance`] measures it.
 const FAINT_MIN_DISTANCE: u32 = 9 * 40 * 40;
 
-/// How far each age step goes from the background towards a connection type's colour, in percent:
-/// younger connections are paler.
-const AGE_SHADES: [usize; 4] = [38, 58, 80, 100];
 /// How far a disconnected peer's dot goes from the background towards its type's colour, in percent.
 const GONE_SHADE: usize = 40;
 /// The same for the peer of the latest block, towards the orange of its line.
@@ -177,21 +175,14 @@ pub struct Shade {
     pub bold: bool,
 }
 
-/// A connection type's colour on the star: four shades by the connection's age, from younger than
-/// ten minutes to older than a day, and the shade of a peer gone.
+/// A connection type's colour on the star: one shade for a connected peer, whatever its age, and one
+/// for a peer gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shades {
-    /// The shades by age, youngest first.
-    steps: [Shade; 4],
+    /// A connected peer.
+    pub connected: Shade,
     /// A disconnected peer.
     pub gone: Shade,
-}
-
-impl Shades {
-    /// The shade of age step `step`, 0 to 3; anything over 3 is 3.
-    pub fn at(&self, step: usize) -> Shade {
-        self.steps.get(step.min(3)).copied().unwrap_or(self.gone)
-    }
 }
 
 /// The overview's star of peers.
@@ -483,26 +474,16 @@ impl Colors {
         matches!(self.depth, Depth::Truecolor | Depth::C256)
     }
 
-    /// `slot`'s colour on the star: in four age shades and for a peer gone, mixed from the
-    /// background where both are known and computed colours show; otherwise the colour itself, dim
-    /// for the two younger steps and a peer gone, bold for the oldest.
+    /// `slot`'s colour on the star, where computed colours show and both it and the background
+    /// are known: the colour itself for a connected peer, mixed from the background for a peer
+    /// gone. Otherwise the terminal's own colour, bold for a connected peer to stand apart from a
+    /// peer gone, which is dim.
     fn shades(&self, slot: Slot) -> Shades {
-        let steps = match (self.known.get(slot), self.known.get(Slot::Background)) {
-            (Some(color), Some(background)) if self.smooth() => AGE_SHADES.map(|percent| Shade {
-                color: self.rgb(mix(background, color, percent, 100)),
-                dim: false,
-                bold: false,
-            }),
-            _ => {
-                let color = self.slot(slot);
-                [(true, false), (true, false), (false, false), (false, true)].map(|(dim, bold)| Shade {
-                    color,
-                    dim,
-                    bold,
-                })
-            }
+        let connected = match (self.known.get(slot), self.known.get(Slot::Background)) {
+            (Some(color), Some(_)) if self.smooth() => Shade { color: self.rgb(color), dim: false, bold: false },
+            _ => Shade { color: self.slot(slot), dim: false, bold: true },
         };
-        Shades { steps, gone: self.toward_background(self.known.get(slot), slot, GONE_SHADE) }
+        Shades { connected, gone: self.toward_background(self.known.get(slot), slot, GONE_SHADE) }
     }
 
     /// `rgb` `percent` of the way from the background, where both are known and computed colours
@@ -706,27 +687,28 @@ mod tests {
         assert!(styles.label.add_modifier.contains(Modifier::DIM));
     }
 
-    /// The star's colours: four shades by age from the background to the type's colour and a paler
-    /// one for peers gone, with vivid lines for the background; at 16 colours the terminal's own,
-    /// dim, plain and bold.
+    /// The star's colours: the type's colour for a connected peer and a paler one for a peer gone,
+    /// with vivid lines for the background; at 16 colours the terminal's own, bold, and dim for a
+    /// peer gone.
     #[test]
     fn star_colours() {
         let frappe = bundled::find("catppuccin-frappe").unwrap().scheme;
         let star = Theme::new(&scheme("catppuccin-frappe"), Depth::Truecolor, &Palette::default()).star;
         let plain = |color| Shade { color, dim: false, bold: false };
-        assert_eq!(star.full.at(3), plain(TermColor::Rgb(frappe.ansi[4])));
-        assert_eq!(star.full.at(9), star.full.at(3));
-        assert_eq!(star.full.at(0), plain(TermColor::Rgb(mix(frappe.background, frappe.ansi[4], 38, 100))));
+        assert_eq!(star.full.connected, plain(TermColor::Rgb(frappe.ansi[4])));
+        assert_eq!(star.manual.connected, plain(TermColor::Rgb(frappe.foreground)));
+        assert_eq!(star.other.connected, plain(TermColor::Rgb(frappe.ansi[8])));
         assert_eq!(star.inbound.gone, plain(TermColor::Rgb(mix(frappe.background, frappe.ansi[3], 40, 100))));
         assert_eq!(star.line_block, TermColor::Rgb(VIVID_ORANGE.dark));
         assert_eq!(star.line_idle, TermColor::Rgb(frappe.ansi[8]));
+        let indexed = Theme::new(&scheme("catppuccin-frappe"), Depth::C256, &Palette::default()).star;
+        assert_eq!(indexed.full.connected, plain(TermColor::Indexed(color::nearest_256(frappe.ansi[4]))));
+        assert!(matches!(indexed.full.gone, Shade { color: TermColor::Indexed(_), dim: false, bold: false }));
         let latte = Theme::new(&scheme("catppuccin-latte"), Depth::Truecolor, &Palette::default()).star;
         assert_eq!(latte.line_tx, TermColor::Rgb(VIVID_CYAN.light));
         let star = Theme::new(&Source::Terminal, Depth::C16, &Palette::default()).star;
         let blue = TermColor::Ansi(4);
-        assert_eq!(star.full.at(0), Shade { color: blue, dim: true, bold: false });
-        assert_eq!(star.full.at(2), plain(blue));
-        assert_eq!(star.full.at(3), Shade { color: blue, dim: false, bold: true });
+        assert_eq!(star.full.connected, Shade { color: blue, dim: false, bold: true });
         assert_eq!(star.full.gone, Shade { color: blue, dim: true, bold: false });
         assert_eq!((star.line_block, star.line_tx), (TermColor::Ansi(1), TermColor::Ansi(14)));
         assert_eq!(star.block_gone, Shade { color: TermColor::Ansi(1), dim: true, bold: false });

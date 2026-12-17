@@ -9,8 +9,8 @@
 //!   nearest; one that would land on another goes nearer or farther on its own ray, and turns only
 //!   when that is full.
 //! - The area's first and last rows stay blank but for the legend: no dot, line or label goes there.
-//! - Dots take the connection type's colour, paler for younger connections. A peer gone in the
-//!   last minute is a hollow dot without a line.
+//! - Dots take the connection type's colour, the same however long the peer has been connected. A
+//!   peer gone in the last minute is a hollow dot without a line.
 //! - Lines are orange to the peer of the latest block, cyan to peers that sent new transactions
 //!   since the last reading, faint otherwise, and stop at the centre panel and short of the dot.
 //!   Where lines share a cell, it shows only the strongest one's dots, as a cell has one colour.
@@ -49,9 +49,6 @@ use crate::model::peers;
 use crate::model::star::{Kind, Point};
 use crate::rpc::types::PeerInfo;
 
-/// The ages, in seconds, at which a connection's dot gets a step stronger: ten minutes, an hour, a
-/// day.
-const AGE_STEPS: [u64; 3] = [600, 3600, 86_400];
 /// Seconds the centre panel's border stays lit after a new block.
 const NEW_BLOCK_LIT: u64 = 10;
 
@@ -190,7 +187,7 @@ impl Dot {
 }
 
 /// How a label's text is coloured: worked out when painted, so a layout kept from an earlier draw
-/// takes the theme and the clock of the draw.
+/// takes the theme of the draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ink {
     /// As the peer's dot, bold while connected: the id.
@@ -363,11 +360,6 @@ fn floor(value: f64) -> i32 {
     whole
 }
 
-/// How strong a connection's dot is after `age` seconds: 0 to 3.
-fn age_step(age: u64) -> usize {
-    AGE_STEPS.iter().filter(|&&step| age >= step).count()
-}
-
 /// The style of a shade on the star.
 fn shade_style(shade: Shade) -> Style {
     let mut style = fg(shade.color);
@@ -412,7 +404,7 @@ struct LayoutKey {
 
 /// The star laid out: where the centre panel, the dots, the lines, the labels and the legend go.
 /// Kept between draws while its [`LayoutKey`] stays the same, and painted at every draw, so the
-/// block age, the centre's border and the dots' shades follow the clock.
+/// block age and the centre's border follow the clock.
 #[derive(Debug)]
 pub(in crate::ui) struct Layout {
     /// What it was laid out for.
@@ -604,7 +596,7 @@ fn paint(
     }
     let buffer = frame.buffer_mut();
     for (id, rows) in labels {
-        // The id takes its dot's shade for the dot's age now, bold while connected.
+        // The id takes its dot's shade, bold while connected.
         let dot = dots.binary_search_by_key(id, |dot| dot.id).ok().and_then(|i| dots.get(i));
         let id_style = dot.map_or(ctx.styles.faint, |dot| {
             let (_, style) = dot_look(ctx, dot, block_peer);
@@ -763,19 +755,19 @@ fn line_symbol(symbols: Symbols, bits: u8) -> char {
 fn legend_items(ctx: &Ctx<'_>) -> [[(String, Style, &'static str); 3]; 3] {
     let star = &ctx.theme.star;
     let (dot, gone) = dot_symbols(ctx.symbols);
-    let oldest = |shades: &Shades| shade_style(shades.at(3));
+    let own = |shades: &Shades| shade_style(shades.connected);
     let line = |color| (line_symbol(ctx.symbols, LINE_SAMPLE).to_string(), fg(color));
     let [(block_line, block_style), (tx_line, tx_style), (idle_line, idle_style)] =
         [line(star.line_block), line(star.line_tx), line(star.line_idle)];
     [
         [
-            (dot.to_owned(), oldest(&star.full), "full"),
-            (dot.to_owned(), oldest(&star.inbound), "inbound"),
-            (dot.to_owned(), oldest(&star.other), "other"),
+            (dot.to_owned(), own(&star.full), "full"),
+            (dot.to_owned(), own(&star.inbound), "inbound"),
+            (dot.to_owned(), own(&star.other), "other"),
         ],
         [
-            (dot.to_owned(), oldest(&star.block), "block"),
-            (dot.to_owned(), oldest(&star.manual), "manual"),
+            (dot.to_owned(), own(&star.block), "block"),
+            (dot.to_owned(), own(&star.manual), "manual"),
             (gone.to_owned(), shade_style(star.inbound.gone), "gone"),
         ],
         [(block_line, block_style, "new block"), (tx_line, tx_style, "tx"), (idle_line, idle_style, "idle")],
@@ -810,13 +802,11 @@ fn dot_symbols(symbols: Symbols) -> (&'static str, &'static str) {
     if symbols == Symbols::Tty { ("*", "o") } else { ("●", "○") }
 }
 
-/// A dot's symbol and style: its type's shade for its age, or the shade of a peer gone.
+/// A dot's symbol and style: its type's shade, or the shade of a peer gone.
 fn dot_look(ctx: &Ctx<'_>, dot: &Dot, block_peer: Option<u64>) -> (&'static str, Style) {
     let (connected, gone) = dot_symbols(ctx.symbols);
     match dot.point.gone {
-        None => {
-            (connected, shade_style(shades(ctx, dot.point.kind).at(age_step(ctx.now.saturating_sub(dot.point.since)))))
-        }
+        None => (connected, shade_style(shades(ctx, dot.point.kind).connected)),
         Some(_) if block_peer == Some(dot.id) => (gone, shade_style(ctx.theme.star.block_gone)),
         Some(_) => (gone, shade_style(shades(ctx, dot.point.kind).gone)),
     }
@@ -1706,8 +1696,8 @@ mod tests {
     }
 
     /// A kept layout is painted for the clock of the draw: the block age counts on, the centre's
-    /// border is lit for a while after a new block and then not, and the dots take the shade of
-    /// their connection's age.
+    /// border is lit for a while after a new block and then not, and the dots keep their type's
+    /// shade however long their peers stay connected.
     #[test]
     fn kept_layout_follows_the_clock() {
         let mut app = app();
@@ -1734,7 +1724,7 @@ mod tests {
         assert!(text(&unlit).contains("11s ago"));
         assert_eq!(Some(border(&unlit)), fg(theme.accent.chain).fg);
 
-        // Two days on, every connected peer's dot is at its strongest shade.
+        // Two days on, every connected peer's dot has the shade it had at first: its type's.
         app.now += 2 * 86_400;
         let later = star(&app, 120, 40, Symbols::Braille);
         let layout = app.view.star.borrow();
@@ -1745,11 +1735,12 @@ mod tests {
             (Some(cell.fg), cell.modifier)
         };
         let connected: Vec<&Dot> = layout.dots.iter().filter(|dot| dot.connected()).collect();
-        assert!(connected.iter().any(|dot| shade(&unlit, dot) != shade(&later, dot)));
+        assert!(!connected.is_empty());
         let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now: app.now };
         for dot in connected {
-            let strongest = shade_style(shades(&ctx, dot.point.kind).at(3));
-            assert_eq!(shade(&later, dot), (strongest.fg, strongest.add_modifier));
+            let own = shade_style(shades(&ctx, dot.point.kind).connected);
+            assert_eq!(shade(&unlit, dot), (own.fg, own.add_modifier));
+            assert_eq!(shade(&later, dot), shade(&unlit, dot));
         }
     }
 
@@ -1796,5 +1787,74 @@ mod tests {
             }
         }
         assert!(seen.iter().all(|&count| count > 0), "{seen:?}");
+    }
+
+    /// Connected peers of every type draw with the exact style of their legend entry at any age
+    /// (a few seconds old and over a day old), and manual never shares a style with other, so a
+    /// newly connected peer never reads as another type.
+    #[test]
+    fn dots_match_their_legend_at_any_age() {
+        let mut app = app();
+        let template = app.overview.as_ref().unwrap().peer_list.peers().first().unwrap().clone();
+        let types = [
+            (Kind::Full, "outbound-full-relay", "full"),
+            (Kind::Block, "block-relay-only", "block"),
+            (Kind::Manual, "manual", "manual"),
+            (Kind::Inbound, "inbound", "inbound"),
+            (Kind::Other, "feeler", "other"),
+        ];
+        let mut peers = Vec::new();
+        for (i, &(_, connection_type, _)) in types.iter().enumerate() {
+            for (j, age) in [5_u64, 2 * 86_400].into_iter().enumerate() {
+                let mut peer = template.clone();
+                peer.id = u64::try_from(i * 2 + j + 1).unwrap();
+                peer.connection_type = connection_type.to_owned();
+                peer.inbound = connection_type == "inbound";
+                peer.conntime = app.now - age;
+                peers.push(peer);
+            }
+        }
+        let mut list = peers::PeerList::default();
+        list.update(peers, 0.0, app.now);
+        app.overview.as_mut().unwrap().peer_list = Arc::new(list);
+
+        let frappe = crate::ui::theme::bundled::find("catppuccin-frappe").unwrap();
+        let frappe = Source::Scheme { name: frappe.name.to_owned(), scheme: frappe.scheme };
+        let themes = [
+            Theme::new(&Source::Terminal, Depth::C16, &Default::default()),
+            Theme::new(&frappe, Depth::Truecolor, &Default::default()),
+            Theme::new(&frappe, Depth::C256, &Default::default()),
+        ];
+        let symbol = dot_symbols(Symbols::Braille).0;
+        for theme in &themes {
+            let ctx = Ctx { app: &app, theme, styles: theme.styles(), symbols: Symbols::Braille, now: app.now };
+            let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            terminal.draw(|frame| draw(frame, frame.area(), &ctx)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let layout = app.view.star.borrow();
+            let layout = layout.as_ref().unwrap();
+            assert_eq!(layout.dots.len(), types.len() * 2);
+            let (lx, ly, lw, lh) = layout.legend.unwrap();
+            let cell = |x: i32, y: i32| &buffer[(u16::try_from(x).unwrap(), u16::try_from(y).unwrap())];
+            let legend_style = |name: &str| {
+                let needle = format!("{symbol} {name} ");
+                (ly + 1..ly + lh - 1)
+                    .find_map(|y| {
+                        let row: String = (lx..lx + lw).map(|x| cell(x, y).symbol()).collect();
+                        let before = row.split_once(&needle)?.0.chars().count();
+                        Some(cell(lx + i32::try_from(before).unwrap(), y).style())
+                    })
+                    .unwrap()
+            };
+            for &(kind, _, name) in &types {
+                let expected = legend_style(name);
+                let matching: Vec<&Dot> = layout.dots.iter().filter(|dot| dot.point.kind == kind).collect();
+                assert_eq!(matching.len(), 2, "{} {name}", theme.name);
+                for dot in matching {
+                    assert_eq!(cell(dot.x, dot.y).style(), expected, "{} {name} #{}", theme.name, dot.id);
+                }
+            }
+            assert_ne!(legend_style("manual"), legend_style("other"), "{}", theme.name);
+        }
     }
 }
