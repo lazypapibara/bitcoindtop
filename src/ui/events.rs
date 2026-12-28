@@ -16,6 +16,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
@@ -312,7 +313,7 @@ fn short_line(ctx: &Ctx<'_>, event: &Event, width: usize) -> Vec<Span<'static>> 
     let style = match event.kind.severity() {
         Severity::Warning => ctx.styles.warning,
         Severity::Error => ctx.styles.error,
-        Severity::Info => ctx.styles.base,
+        Severity::Info => Style::default(),
     };
     spans.push(Span::styled(fit(&short_text(event), room), style));
     spans
@@ -366,6 +367,11 @@ fn list(frame: &mut Frame<'_>, area: Rect, ctx: &Ctx<'_>, listed: &[Row<'_>], se
         let mine = selected == Some(i);
         let mut spans = vec![if mine { Span::styled("▶ ", ctx.styles.key) } else { v("  ") }];
         spans.extend(line(ctx, row.event, class, width, dated));
+        if mine {
+            // The selected row's cells all take the selection's colours: a dim time or a faint
+            // source would be hard to read on the selection.
+            spans.iter_mut().skip(1).for_each(|span| span.style = Style::default());
+        }
         let line = Line::from(spans);
         lines.push(if mine { line.style(ctx.styles.selected) } else { line });
     }
@@ -653,5 +659,74 @@ mod tests {
         assert!(shown(tomorrow, Width::Narrow).starts_with("01-15 08:00:00 "));
         assert!(shown(today, Width::Wide).starts_with("2027-01-15 08:00:00 "));
         assert!(shown(tomorrow, Width::Wide).starts_with("2027-01-15 08:00:00 "));
+    }
+
+    /// Every cell of a selected informational event, from the selection marker through the last
+    /// column of the list, keeps the selection background, every cell after the marker the
+    /// selection's text colour, and short informational lines carry no background of their own.
+    #[test]
+    fn selected_event_is_highlighted_in_every_cell() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::style::Color;
+        use ratatui::widgets::Block;
+
+        use crate::ui::term::Depth;
+        use crate::ui::term::palette::Palette;
+        use crate::ui::theme::{Source as ThemeSource, bundled};
+
+        let mut app = app_with(vec![
+            Kind::Log { severity: Severity::Warning, text: "Low disk space".into() },
+            Kind::Synced { height: 900_000 },
+        ]);
+        let key = {
+            let listed = rows(&app);
+            assert_eq!(listed[0].event.kind.severity(), Severity::Info);
+            listed[0].key
+        };
+        app.events_view.selected = Some(key);
+
+        let mocha = bundled::find("catppuccin-mocha").unwrap();
+        let source = ThemeSource::Scheme { name: mocha.name.to_owned(), scheme: mocha.scheme };
+        let theme = Theme::new(&source, Depth::Truecolor, &Palette::default());
+        assert_ne!(theme.background, theme.selection);
+        let selection_bg = Color::from(theme.selection);
+        let selection_fg = Color::from(theme.selection_text);
+        let marker_fg = theme.styles().key.fg.unwrap();
+        let now = 1_800_000_120;
+
+        for width in [60, 100] {
+            let area = Rect::new(0, 0, width, 20);
+            let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(Block::new().style(theme.styles().base), frame.area());
+                    draw(frame, frame.area(), &app, &theme, Symbols::Braille, now);
+                })
+                .unwrap();
+
+            let buffer = terminal.backend().buffer();
+            let (marker_x, row_y) = (0..area.height)
+                .find_map(|y| (0..area.width).find(|&x| buffer[(x, y)].symbol() == "▶").map(|x| (x, y)))
+                .unwrap();
+            assert_eq!(buffer[(marker_x, row_y)].fg, marker_fg, "the marker keeps the key colour");
+            let right_border = (marker_x..area.width).find(|&x| buffer[(x, row_y)].symbol() == "│").unwrap();
+            let last_col = right_border - 1;
+            let row_text: String = (marker_x..last_col).map(|x| buffer[(x, row_y)].symbol()).collect();
+            assert!(row_text.contains("Initial download finished"), "{width}: {row_text:?}");
+
+            for x in marker_x..last_col {
+                let cell = &buffer[(x, row_y)];
+                assert_eq!(cell.bg, selection_bg, "width {width} col {x} ({:?})", cell.symbol());
+                if x >= marker_x + 2 {
+                    assert_eq!(cell.fg, selection_fg, "width {width} col {x} ({:?})", cell.symbol());
+                }
+            }
+        }
+
+        // Short informational lines also carry no background that could mask a highlight.
+        let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now };
+        let spans = short_line(&ctx, rows(&app)[0].event, 40);
+        assert!(spans.iter().all(|span| span.style.bg.is_none()), "{spans:?}");
     }
 }

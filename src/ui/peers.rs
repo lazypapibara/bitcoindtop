@@ -24,6 +24,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -515,7 +516,7 @@ fn cell(ctx: &Ctx<'_>, col: Col, peer: &PeerInfo, width: usize) -> Vec<Span<'sta
             if host.starts_with('(') && host.chars().count() > inner {
                 host = format!("({})", sanitize::for_screen(&peer.network));
             }
-            let style = if host.starts_with('(') { ctx.styles.label } else { ctx.styles.base };
+            let style = if host.starts_with('(') { ctx.styles.label } else { Style::default() };
             vec![Span::styled(format!(" {}", fit(&peers::fit_host(&host, inner), inner)), style)]
         }
         Col::Client => vec![pad(peers::client(&peer.subver))],
@@ -600,6 +601,11 @@ fn rows_in_view<'p>(
         let mine = selected == Some(i);
         let mut spans = vec![if mine { Span::styled("▶", ctx.styles.key) } else { v(" ") }];
         spans.extend(row(peer));
+        if mine {
+            // The selected row's cells all take the selection's colours: a cell in its own colour
+            // could vanish on the selection, as a blue network name on a blue selection does.
+            spans.iter_mut().skip(1).for_each(|span| span.style = Style::default());
+        }
         let line = Line::from(spans);
         lines.push(if mine { line.style(ctx.styles.selected) } else { line });
     }
@@ -838,7 +844,7 @@ impl Ext {
             Self::Net => fg(network_color(ctx, &peer.network)),
             Self::Address if text.starts_with('(') => ctx.styles.label,
             _ if text == "–" => ctx.styles.faint,
-            _ => ctx.styles.base,
+            _ => Style::default(),
         };
         let cut = fit(&text, inner);
         if self.shape().2 {
@@ -1128,5 +1134,91 @@ mod tests {
         assert_eq!([span(5), span(600), span(72_000), span(3 * 86_400)], ["5s", "10m", "20h", "3d"]);
         assert_eq!(ago(0, 100), "never");
         assert_eq!(ms(0.0384), "38");
+    }
+
+    /// Every cell of the selected row, from the selection marker through the last drawn column,
+    /// keeps the selection background in both the compact and extended tables, and every cell after
+    /// the marker the selection's text colour, so no cell's own style punches through the highlight
+    /// or vanishes on it.
+    #[test]
+    fn selected_row_is_highlighted_in_every_cell() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::style::Color;
+        use ratatui::widgets::Block;
+
+        use crate::collector::Overview;
+        use crate::rpc::Rpc;
+        use crate::ui::term::Depth;
+        use crate::ui::term::palette::Palette;
+        use crate::ui::theme::{Source, bundled};
+
+        let now = 7200 + 60;
+        let peer_infos = crate::rpc::sim::SimulatedNode::at(now).request(&crate::rpc::types::GetPeerInfo).unwrap().0;
+        let mut overview = Overview::default();
+        std::sync::Arc::make_mut(&mut overview.peer_list).update(peer_infos, 0.0, now);
+        let mut app = App { screen: Screen::Peers, overview: Some(Box::new(overview)), now, ..App::default() };
+
+        // Pick a peer with a plain address (not a parenthesised label) so the address cell uses the
+        // plain text style in the compact table as well as the extended table.
+        let chosen = {
+            let sorted = app.sorted_peers();
+            sorted.iter().find(|p| !peers::host(p, false).starts_with('(')).unwrap().id
+        };
+        app.peers.selected = Some(chosen);
+
+        let mocha = bundled::find("catppuccin-mocha").unwrap();
+        let source = Source::Scheme { name: mocha.name.to_owned(), scheme: mocha.scheme };
+        let theme = Theme::new(&source, Depth::Truecolor, &Palette::default());
+        assert_ne!(theme.background, theme.selection);
+        let selection_bg = Color::from(theme.selection);
+        let selection_fg = Color::from(theme.selection_text);
+        let marker_fg = theme.styles().key.fg.unwrap();
+
+        for extended in [false, true] {
+            app.peers.extended = extended;
+            app.view.widths.borrow_mut().clear();
+
+            let area = Rect::new(0, 0, 120, 30);
+            let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(Block::new().style(theme.styles().base), frame.area());
+                    draw(frame, frame.area(), &app, &theme, Symbols::Braille, now);
+                })
+                .unwrap();
+
+            let buffer = terminal.backend().buffer();
+            let (marker_x, row_y) = (0..area.height)
+                .find_map(|y| (0..area.width).find(|&x| buffer[(x, y)].symbol() == "▶").map(|x| (x, y)))
+                .unwrap();
+            assert_eq!(buffer[(marker_x, row_y)].fg, marker_fg, "the marker keeps the key colour");
+
+            let ctx = Ctx { app: &app, theme: &theme, styles: theme.styles(), symbols: Symbols::Braille, now };
+            let sorted = app.sorted_peers();
+            let inner_width = usize::from(area.width.saturating_sub(FRAME));
+            let row_width: usize = if extended {
+                let room = inner_width.saturating_sub(1 + ID);
+                let widths: Vec<usize> = EXTENDED.iter().map(|c| c.width(&ctx, &sorted)).collect();
+                let shown = extended_columns(&widths, app.peers.column, room);
+                assert!(shown.iter().any(|&(i, _)| EXTENDED[i] == Ext::Address));
+                1 + ID + shown.iter().map(|&(_, w)| w).sum::<usize>()
+            } else {
+                let longest = usize::from(longest_address(&ctx, &sorted));
+                let (columns, address) = fitting(inner_width, longest);
+                assert!(columns.contains(&Col::Address));
+                1 + columns.iter().map(|&c| if c == Col::Address { address + 1 } else { c.shape().1 }).sum::<usize>()
+            };
+
+            let mode = if extended { "extended" } else { "compact" };
+            for offset in 0..row_width {
+                let x = marker_x + u16::try_from(offset).unwrap();
+                let cell = &buffer[(x, row_y)];
+                assert_eq!(cell.bg, selection_bg, "{mode} table cell at col {offset} ({:?})", cell.symbol());
+                if offset > 0 {
+                    assert_eq!(cell.fg, selection_fg, "{mode} table cell at col {offset} ({:?})", cell.symbol());
+                }
+            }
+        }
     }
 }
