@@ -34,7 +34,7 @@ crossterm = { version = "0.29", default-features = false, features = ["events"] 
 signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
 # Reads `.itermcolors` theme files: a streaming XML reader that never expands entities or
 # fetches anything a DOCTYPE names. Its only dependency, memchr, is already in the tree.
-quick-xml = { version = "0.42", default-features = false }
+quick-xml = { version = "0.43", default-features = false }
 # Typed RPC responses: `derive` generates the parsing at compile time; only the fields we use
 # are declared, and unknown ones are ignored.
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
